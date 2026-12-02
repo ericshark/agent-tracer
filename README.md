@@ -21,6 +21,6 @@ docker compose up --build -d
 docker compose run --rm seed
 ```
 
-Open [localhost:3001](http://localhost:3001) and sign in to the seeded Travel Concierge project with `demo@agenttracer.dev` and `demo-password` (or your local `DEMO_PASSWORD`). The seed command prints a project key for SDK experiments. Run `docker compose down` when finished.
+Open [localhost:3000](http://localhost:3000) (set `WEB_PORT` to change it) and sign in to the seeded Travel Concierge project with `demo@agenttracer.dev` and `demo-password` (or your local `DEMO_PASSWORD`). The seed command prints a project key for SDK experiments. Run `docker compose down` when finished.
 
 [SDK quick start](sdk/README.md) · [Project reference](docs/reference.md) · [Deployment](docs/DEPLOYMENT.md) · [MIT license](LICENSE)
