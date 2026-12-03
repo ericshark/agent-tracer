@@ -155,6 +155,10 @@ async def compare(
         experiment_ids = [uuid.UUID(part) for part in ids.split(",") if part.strip()]
     except ValueError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Invalid experiment id") from exc
+    if len(set(experiment_ids)) != len(experiment_ids):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "Duplicate experiment ids are not allowed"
+        )
     if not 2 <= len(experiment_ids) <= MAX_COMPARE:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST, f"Pick between 2 and {MAX_COMPARE} experiments"

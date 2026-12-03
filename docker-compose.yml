@@ -37,7 +37,7 @@ services:
     depends_on:
       - api
     ports:
-      - "${WEB_PORT:-3000}:80"
+      - "${WEB_PORT:-3000}:8080"
     restart: unless-stopped
 
   # One-shot: seed demo data (user, project, API key, traces).

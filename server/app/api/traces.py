@@ -1,8 +1,11 @@
+import base64
+import json
 import math
+import uuid
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, Query, status
-from sqlalchemy import func, or_, select
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import Integer, and_, case, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.access import get_owned_trace
@@ -23,6 +26,37 @@ from app.schemas.traces import (
 router = APIRouter(prefix="/api", tags=["traces"])
 
 
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _encode_cursor(started_at: datetime, trace_id: uuid.UUID) -> str:
+    payload = json.dumps({"s": as_utc(started_at).isoformat(), "i": str(trace_id)}).encode()
+    return base64.urlsafe_b64encode(payload).decode().rstrip("=")
+
+
+def _decode_cursor(raw: str) -> tuple[datetime, uuid.UUID | None]:
+    """Decode either a composite base64 `(started_at, id)` cursor or a legacy ISO datetime."""
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        return as_utc(dt), None
+    except ValueError:
+        pass
+    try:
+        padded = raw + "=" * (-len(raw) % 4)
+        data = json.loads(base64.urlsafe_b64decode(padded.encode()).decode())
+        if not isinstance(data, dict) or "s" not in data or "i" not in data:
+            raise ValueError("Invalid cursor structure")
+        ts = as_utc(datetime.fromisoformat(str(data["s"]).replace("Z", "+00:00")))
+        tid = uuid.UUID(str(data["i"]))
+        assert ts is not None
+        return ts, tid
+    except Exception as exc:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "Invalid pagination cursor"
+        ) from exc
+
+
 @router.get("/projects/{project_id}/traces", response_model=TraceListResponse)
 async def list_traces(
     project: Project = Depends(get_owned_project),
@@ -32,7 +66,7 @@ async def list_traces(
     session_id: str | None = Query(default=None, max_length=255),
     user_id: str | None = Query(default=None, max_length=255),
     environment: str | None = Query(default=None, max_length=64),
-    before: datetime | None = Query(default=None),
+    before: str | None = Query(default=None, max_length=255),
     score_name: str | None = Query(default=None, max_length=120),
     score_min: float | None = Query(default=None),
     score_max: float | None = Query(default=None),
@@ -61,23 +95,125 @@ async def list_traces(
             scored = scored.where(Score.value <= score_max)
         query = query.where(Trace.id.in_(scored))
     if q:
-        pattern = f"%{q}%"
-        query = query.where(or_(Trace.name.ilike(pattern), Trace.trace_id.ilike(pattern)))
+        pattern = f"%{_escape_like(q)}%"
+        query = query.where(
+            or_(
+                Trace.name.ilike(pattern, escape="\\"),
+                Trace.trace_id.ilike(pattern, escape="\\"),
+            )
+        )
 
     total = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one()
     if before is not None:
-        # Keyset pagination: cheaper than a deep OFFSET on large projects.
-        query = query.where(Trace.started_at < before)
+        cursor_ts, cursor_id = _decode_cursor(before)
+        if cursor_id is not None:
+            query = query.where(
+                or_(
+                    Trace.started_at < cursor_ts,
+                    and_(Trace.started_at == cursor_ts, Trace.id > cursor_id),
+                )
+            )
+        else:
+            query = query.where(Trace.started_at < cursor_ts)
     result = await db.execute(
-        query.order_by(Trace.started_at.desc(), Trace.id).limit(limit).offset(offset)
+        query.order_by(Trace.started_at.desc(), Trace.id).limit(limit + 1).offset(offset)
     )
-    items = [TraceSummary.model_validate(t) for t in result.scalars()]
+    rows = list(result.scalars())
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    items = [TraceSummary.model_validate(t) for t in rows]
     briefs = await trace_score_briefs(db, [t.id for t in items])
     for item in items:
         item.scores = briefs.get(item.id)
-    next_cursor = items[-1].started_at if len(items) == limit else None
+    next_cursor = _encode_cursor(items[-1].started_at, items[-1].id) if has_more and items else None
     return TraceListResponse(
         items=items, total=total, limit=limit, offset=offset, next_cursor=next_cursor
+    )
+
+
+async def _project_stats_postgres(
+    db: AsyncSession, project: Project, hours: int, cutoff: datetime
+) -> ProjectStats:
+    bucket_count = min(48, max(12, hours))
+    bucket_width = timedelta(hours=hours) / bucket_count
+    width_sec = bucket_width.total_seconds()
+    base_filter = (Trace.project_id == project.id, Trace.started_at >= cutoff, NOT_EXPERIMENT)
+
+    duration_ms = func.extract("epoch", Trace.ended_at - Trace.started_at) * 1000.0
+    duration_or_null = case((Trace.ended_at.is_not(None), duration_ms), else_=None)
+
+    summary_row = (
+        await db.execute(
+            select(
+                func.count(Trace.id),
+                func.coalesce(func.sum(case((Trace.status == "error", 1), else_=0)), 0),
+                func.avg(duration_or_null),
+                func.percentile_cont(0.95)
+                .within_group(duration_ms)
+                .filter(Trace.ended_at.is_not(None)),
+                func.coalesce(func.sum(Trace.input_tokens), 0),
+                func.coalesce(func.sum(Trace.output_tokens), 0),
+                func.coalesce(func.sum(Trace.cost_usd), 0.0),
+            ).where(*base_filter)
+        )
+    ).one()
+
+    raw_idx = cast(
+        func.floor(func.extract("epoch", Trace.started_at - cutoff) / width_sec), Integer
+    )
+    bucket_idx = func.least(bucket_count - 1, func.greatest(0, raw_idx))
+    bucket_rows = (
+        await db.execute(
+            select(
+                bucket_idx.label("idx"),
+                func.count(Trace.id),
+                func.coalesce(func.sum(case((Trace.status == "error", 1), else_=0)), 0),
+                func.avg(duration_or_null),
+                func.coalesce(func.sum(Trace.input_tokens + Trace.output_tokens), 0),
+                func.coalesce(func.sum(Trace.cost_usd), 0.0),
+            )
+            .where(*base_filter)
+            .group_by(bucket_idx)
+        )
+    ).all()
+
+    by_idx = {
+        int(idx): (
+            int(n),
+            int(errs),
+            float(avg_d) if avg_d is not None else None,
+            int(toks),
+            float(cost),
+        )
+        for idx, n, errs, avg_d, toks, cost in bucket_rows
+    }
+
+    trace_count = int(summary_row[0] or 0)
+    error_count = int(summary_row[1] or 0)
+    avg_dur = float(summary_row[2]) if summary_row[2] is not None else None
+    p95_dur = float(summary_row[3]) if summary_row[3] is not None else None
+
+    return ProjectStats(
+        window_hours=hours,
+        trace_count=trace_count,
+        error_count=error_count,
+        error_rate=(error_count / trace_count) if trace_count else 0.0,
+        avg_duration_ms=avg_dur,
+        p95_duration_ms=p95_dur,
+        total_input_tokens=int(summary_row[4] or 0),
+        total_output_tokens=int(summary_row[5] or 0),
+        total_cost_usd=round(float(summary_row[6] or 0.0), 6),
+        buckets=[
+            StatsBucket(
+                bucket_start=cutoff + i * bucket_width,
+                trace_count=by_idx[i][0] if i in by_idx else 0,
+                error_count=by_idx[i][1] if i in by_idx else 0,
+                avg_duration_ms=by_idx[i][2] if i in by_idx else None,
+                total_tokens=by_idx[i][3] if i in by_idx else 0,
+                cost_usd=round(by_idx[i][4], 6) if i in by_idx else 0.0,
+            )
+            for i in range(bucket_count)
+        ],
     )
 
 
@@ -88,7 +224,10 @@ async def project_stats(
     hours: int = Query(default=24, ge=1, le=24 * 30),
 ) -> ProjectStats:
     cutoff = utcnow() - timedelta(hours=hours)
-    # Plain column tuples, not ORM objects: a 30-day window can be large.
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        return await _project_stats_postgres(db, project, hours, cutoff)
+    # SQLite fallback: plain column tuples, not ORM objects.
     rows = (
         await db.execute(
             select(

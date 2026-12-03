@@ -43,9 +43,9 @@ jobs:
           pip-audit --no-deps --disable-pip -r server/requirements.lock
       - name: Lint
         run: ruff check server sdk
-      - name: Tests (SQLite)
+      - name: Tests (SQLite + coverage)
         working-directory: server
-        run: pytest -q
+        run: pytest -q --cov=app --cov-report=term-missing --cov-fail-under=75
       - name: Tests (PostgreSQL)
         working-directory: server
         env:
@@ -118,3 +118,57 @@ jobs:
         run: docker build server -t agent-tracer-api:ci
       - name: Build web image
         run: docker build web -t agent-tracer-web:ci
+
+  e2e:
+    name: E2E Smoke (Playwright)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install server + Playwright
+        run: |
+          pip install --require-hashes -r server/requirements.lock
+          pip install -e server playwright
+          python -m playwright install --with-deps chromium
+      - name: Install & build web
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+      - name: Run headless Playwright E2E smoke test
+        env:
+          DATABASE_URL: sqlite+aiosqlite:////tmp/agent-tracer-e2e.db
+          ENVIRONMENT: development
+          SECRET_KEY: ci-e2e-smoke-secret-key-not-for-production
+          CORS_ORIGINS: http://127.0.0.1:4173,http://localhost:4173
+          DEMO_PASSWORD: demo-password
+          PW_HEADLESS: "true"
+          E2E_API_URL: http://127.0.0.1:8000
+          E2E_WEB_URL: http://127.0.0.1:4173
+          VITE_API_PROXY_TARGET: http://127.0.0.1:8000
+        run: |
+          set -euo pipefail
+          rm -f /tmp/agent-tracer-e2e.db
+          (cd server && alembic upgrade head && python -m app.seed)
+          (cd server && uvicorn app.main:app --host 127.0.0.1 --port 8000) &
+          API_PID=$!
+          (cd web && npx vite preview --host 127.0.0.1 --port 4173 --strictPort) &
+          WEB_PID=$!
+          trap 'kill $API_PID $WEB_PID 2>/dev/null || true; rm -f /tmp/agent-tracer-e2e.db' EXIT
+          for _ in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8000/readyz >/dev/null && curl -sf http://127.0.0.1:4173/ >/dev/null; then
+              break
+            fi
+            sleep 0.5
+          done
+          python scripts/e2e_smoke.py

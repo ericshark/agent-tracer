@@ -23,7 +23,7 @@ USER tracer
 EXPOSE 8000
 
 HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=5 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=2)"
 
 # Apply migrations, then serve.
 CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --no-access-log --host 0.0.0.0 --port 8000"]

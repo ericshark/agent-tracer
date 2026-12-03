@@ -256,3 +256,30 @@ def test_scores_target_span_trace_or_explicit_ids(tracer_and_exporter):
     assert "span_id" not in by_name["resolved"] and by_name["resolved"]["value"] is True
     assert by_name["tone"]["trace_id"] == trace.trace_id
     assert by_name["feedback"]["external_id"] == "fb-1"
+
+
+def test_sibling_root_spans_do_not_prematurely_close_explicit_trace(tracer_and_exporter):
+    tracer, exporter = tracer_and_exporter
+    with tracer.trace("multi-step"):
+        with tracer.span("step-1"):
+            pass
+        # Explicit trace must still be open (no "ok" trace event emitted yet).
+        assert all(t.get("status") != "ok" for t in exporter.traces)
+        with tracer.span("step-2"):
+            pass
+        assert all(t.get("status") != "ok" for t in exporter.traces)
+    assert exporter.traces[-1]["status"] == "ok"
+
+
+def test_tracer_context_manager_calls_shutdown():
+    shutdown_called = False
+
+    class TrackedExporter(CapturingExporter):
+        def shutdown(self, timeout=10.0):
+            nonlocal shutdown_called
+            shutdown_called = True
+
+    with AgentTracer(exporter=TrackedExporter()) as tracer:
+        with tracer.span("inside"):
+            pass
+    assert shutdown_called is True

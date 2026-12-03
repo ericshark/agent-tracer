@@ -19,8 +19,10 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+asyncpg://tracer:tracer@localhost:5432/agent_tracer"
     # Secret used to derive the credential-encryption key.
-    # MUST be overridden in production.
+    # MUST be overridden in production (>= 32 chars).
     secret_key: str = "dev-only-secret-change-me"
+    # Optional previous secret key for seamless MultiFernet credential rotation.
+    secret_key_previous: str | None = None
 
     # Comma-separated list of allowed CORS origins for the SPA dev server.
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
@@ -31,10 +33,16 @@ class Settings(BaseSettings):
     ingest_rate_limit_batches: int = 120
     ingest_rate_limit_window_seconds: int = 60
 
-    # Auth endpoint rate limiting (per IP)
+    # Auth & public endpoint rate limiting (per IP)
     auth_client_ip_header: str | None = None
+    auth_trusted_proxy_secret: str | None = None
     auth_rate_limit_attempts: int = 20
     auth_rate_limit_window_seconds: int = 60
+    share_rate_limit_requests: int = 60
+    share_rate_limit_window_seconds: int = 60
+
+    # Live SSE concurrency cap per authenticated user
+    max_sse_streams_per_user: int = 20
 
     # Background jobs: "inline" runs the worker inside the API process,
     # "external" expects `python -m app.worker`, "off" disables it.
@@ -49,13 +57,6 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
-
-    @property
-    def sync_database_url(self) -> str:
-        """Driver-less URL for Alembic (which uses a sync engine)."""
-        return (
-            self.database_url.replace("+asyncpg", "+psycopg2").replace("+aiosqlite", "")
-        )
 
 
 @lru_cache

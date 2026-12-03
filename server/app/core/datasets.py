@@ -132,11 +132,12 @@ def _parse_csv(content: str) -> list[DatasetItemIn]:
     return items
 
 
+def format_jsonl_item(item: DatasetItem) -> str:
+    record: dict[str, Any] = {"input": item.input, "expected_output": item.expected_output}
+    if item.meta:
+        record["metadata"] = item.meta
+    return json.dumps(record, default=str, ensure_ascii=False) + "\n"
+
+
 def export_jsonl(items: list[DatasetItem]) -> str:
-    lines = []
-    for item in items:
-        record: dict[str, Any] = {"input": item.input, "expected_output": item.expected_output}
-        if item.meta:
-            record["metadata"] = item.meta
-        lines.append(json.dumps(record, default=str, ensure_ascii=False))
-    return "\n".join(lines) + ("\n" if lines else "")
+    return "".join(format_jsonl_item(item) for item in items)

@@ -17,7 +17,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session_factory
@@ -28,9 +28,12 @@ logger = logging.getLogger(__name__)
 Handler = Callable[[AsyncSession, dict[str, Any]], Awaitable[None]]
 _HANDLERS: dict[str, Handler] = {}
 _wakeup: asyncio.Event | None = None
+_wakeup_gen: int = 0
 
 STALE_LOCK = timedelta(minutes=15)
+PRUNE_AFTER = timedelta(days=14)
 POLL_SECONDS = 5.0
+MAINTENANCE_INTERVAL_SECONDS = 300.0
 
 
 def job_handler(kind: str) -> Callable[[Handler], Handler]:
@@ -73,8 +76,12 @@ async def enqueue(
 
 def notify() -> None:
     """Nudge the in-process worker after a commit that enqueued work."""
+    global _wakeup, _wakeup_gen
+    _wakeup_gen += 1
     if _wakeup is not None:
-        _wakeup.set()
+        ev = _wakeup
+        _wakeup = asyncio.Event()
+        ev.set()
 
 
 async def _claim_next() -> uuid.UUID | None:
@@ -148,15 +155,49 @@ async def drain_jobs(max_jobs: int = 10_000) -> int:
     return ran
 
 
-async def requeue_stale() -> None:
+async def requeue_stale() -> int:
     """Recover jobs whose worker died mid-run."""
     async with get_session_factory()() as db:
-        await db.execute(
+        result = await db.execute(
             update(Job)
             .where(Job.status == "running", Job.locked_at < utcnow() - STALE_LOCK)
             .values(status="queued", locked_at=None)
         )
         await db.commit()
+        return int(result.rowcount or 0)
+
+
+async def prune_finished_jobs(now: datetime | None = None) -> int:
+    """Delete completed or failed job rows older than PRUNE_AFTER (14 days)."""
+    cutoff = (now or utcnow()) - PRUNE_AFTER
+    async with get_session_factory()() as db:
+        result = await db.execute(
+            delete(Job).where(
+                Job.status.in_(("done", "failed")),
+                Job.finished_at.is_not(None),
+                Job.finished_at < cutoff,
+            )
+        )
+        await db.commit()
+        return int(result.rowcount or 0)
+
+
+async def _wait_for_signal(event: asyncio.Event, stop: asyncio.Event, timeout: float) -> None:
+    if event.is_set() or stop.is_set():
+        return
+    ev_task = asyncio.create_task(event.wait())
+    stop_task = asyncio.create_task(stop.wait())
+    try:
+        await asyncio.wait(
+            (ev_task, stop_task),
+            timeout=timeout,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+    finally:
+        for t in (ev_task, stop_task):
+            if not t.done():
+                t.cancel()
+        await asyncio.gather(ev_task, stop_task, return_exceptions=True)
 
 
 async def worker_loop(stop: asyncio.Event, concurrency: int = 2) -> None:
@@ -166,23 +207,37 @@ async def worker_loop(stop: asyncio.Event, concurrency: int = 2) -> None:
 
     async def lane() -> None:
         while not stop.is_set():
+            ev = _wakeup
+            gen = _wakeup_gen
             try:
                 if await run_one():
                     continue
             except Exception:
                 logger.exception("Job worker iteration failed")
-            assert _wakeup is not None
-            _wakeup.clear()
+            if stop.is_set():
+                break
+            if _wakeup_gen != gen:
+                continue
+            assert ev is not None
+            await _wait_for_signal(ev, stop, POLL_SECONDS)
+
+    async def maintenance() -> None:
+        while not stop.is_set():
             try:
-                await asyncio.wait_for(_wakeup.wait(), timeout=POLL_SECONDS)
+                requeued = await requeue_stale()
+                if requeued:
+                    logger.info("Requeued %d stale background jobs", requeued)
+                pruned = await prune_finished_jobs()
+                if pruned:
+                    logger.info("Pruned %d old finished background jobs", pruned)
+            except Exception:
+                logger.exception("Job maintenance pass failed")
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=MAINTENANCE_INTERVAL_SECONDS)
             except TimeoutError:
                 pass
 
     try:
-        await requeue_stale()
-    except Exception:
-        logger.exception("Could not requeue stale jobs")
-    try:
-        await asyncio.gather(*(lane() for _ in range(concurrency)))
+        await asyncio.gather(maintenance(), *(lane() for _ in range(concurrency)))
     finally:
         _wakeup = None

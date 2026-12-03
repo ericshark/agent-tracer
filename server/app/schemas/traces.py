@@ -69,8 +69,8 @@ class TraceListResponse(BaseModel):
     total: int
     limit: int
     offset: int
-    # Pass as `before` to fetch the next page without an offset scan.
-    next_cursor: datetime | None = None
+    # Opaque composite (started_at, id) cursor; pass as `before` to fetch the next page.
+    next_cursor: str | None = None
 
 
 class StatsBucket(BaseModel):

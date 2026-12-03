@@ -2,6 +2,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_owned_project
@@ -169,26 +170,33 @@ async def put_credential(
         provider_url(payload.provider, payload.base_url)
     except ValueError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
-    result = await db.execute(
-        select(ProviderCredential).where(
-            ProviderCredential.project_id == project.id,
-            ProviderCredential.provider == payload.provider,
+    for attempt in range(2):
+        result = await db.execute(
+            select(ProviderCredential).where(
+                ProviderCredential.project_id == project.id,
+                ProviderCredential.provider == payload.provider,
+            )
         )
-    )
-    cred = result.scalar_one_or_none()
-    if cred is None:
-        cred = ProviderCredential(project_id=project.id, provider=payload.provider)
-        db.add(cred)
-    cred.encrypted_key = encrypt_secret(payload.api_key)
-    cred.base_url = payload.base_url
-    await db.commit()
-    await db.refresh(cred)
-    return CredentialOut(
-        provider=cred.provider,
-        masked_key=mask_secret(payload.api_key),
-        base_url=cred.base_url,
-        updated_at=cred.updated_at,
-    )
+        cred = result.scalar_one_or_none()
+        if cred is None:
+            cred = ProviderCredential(project_id=project.id, provider=payload.provider)
+            db.add(cred)
+        cred.encrypted_key = encrypt_secret(payload.api_key)
+        cred.base_url = payload.base_url
+        try:
+            await db.commit()
+            await db.refresh(cred)
+            return CredentialOut(
+                provider=cred.provider,
+                masked_key=mask_secret(payload.api_key),
+                base_url=cred.base_url,
+                updated_at=cred.updated_at,
+            )
+        except IntegrityError:
+            await db.rollback()
+            if attempt == 1:
+                raise
+    raise HTTPException(status.HTTP_409_CONFLICT, "Credential conflict")
 
 
 @router.delete("/{project_id}/credentials/{provider}", status_code=status.HTTP_204_NO_CONTENT)
@@ -234,22 +242,29 @@ async def put_model_price(
     """Create or replace the price for a model-name prefix. Applies to spans
     ingested from now on; already-priced spans are not rewritten."""
     prefix = payload.model_prefix.strip().lower()
-    result = await db.execute(
-        select(ModelPrice).where(
-            ModelPrice.project_id == project.id, ModelPrice.model_prefix == prefix
+    for attempt in range(2):
+        result = await db.execute(
+            select(ModelPrice).where(
+                ModelPrice.project_id == project.id, ModelPrice.model_prefix == prefix
+            )
         )
-    )
-    price = result.scalar_one_or_none()
-    if price is None:
-        price = ModelPrice(project_id=project.id, model_prefix=prefix)
-        db.add(price)
-    price.input_per_mtok = payload.input_per_mtok
-    price.output_per_mtok = payload.output_per_mtok
-    price.cache_read_per_mtok = payload.cache_read_per_mtok
-    price.cache_write_per_mtok = payload.cache_write_per_mtok
-    await db.commit()
-    await db.refresh(price)
-    return ModelPriceOut.model_validate(price)
+        price = result.scalar_one_or_none()
+        if price is None:
+            price = ModelPrice(project_id=project.id, model_prefix=prefix)
+            db.add(price)
+        price.input_per_mtok = payload.input_per_mtok
+        price.output_per_mtok = payload.output_per_mtok
+        price.cache_read_per_mtok = payload.cache_read_per_mtok
+        price.cache_write_per_mtok = payload.cache_write_per_mtok
+        try:
+            await db.commit()
+            await db.refresh(price)
+            return ModelPriceOut.model_validate(price)
+        except IntegrityError:
+            await db.rollback()
+            if attempt == 1:
+                raise
+    raise HTTPException(status.HTTP_409_CONFLICT, "Model price conflict")
 
 
 @router.delete("/{project_id}/model-prices/{price_id}", status_code=status.HTTP_204_NO_CONTENT)

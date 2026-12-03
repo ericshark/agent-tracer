@@ -1,10 +1,10 @@
 """Deterministic evaluators: no model call, same answer every time."""
 
 import difflib
-import re
 from typing import Any
 
 import jsonschema
+import re2
 
 from app.core.evals.base import (
     EvalConfigError,
@@ -14,6 +14,9 @@ from app.core.evals.base import (
     as_text,
     passed,
 )
+
+MAX_REGEX_PATTERN_LENGTH = 1024
+MAX_SIMILARITY_CHARS = 16_000
 
 
 def _norm(text: str, config: dict[str, Any]) -> str:
@@ -47,9 +50,18 @@ def regex_match(ctx: EvalContext, config: dict[str, Any]) -> EvalResult:
     pattern = config.get("pattern")
     if not pattern:
         raise EvalConfigError("`pattern` is required")
+    if not isinstance(pattern, str):
+        raise EvalConfigError("`pattern` must be a string")
+    if len(pattern) > MAX_REGEX_PATTERN_LENGTH:
+        raise EvalConfigError(
+            f"Regular expression exceeds maximum length of {MAX_REGEX_PATTERN_LENGTH} characters"
+        )
+    options = re2.Options()
+    options.log_errors = False
+    options.case_sensitive = not bool(config.get("ignore_case"))
     try:
-        compiled = re.compile(pattern, re.IGNORECASE if config.get("ignore_case") else 0)
-    except re.error as exc:
+        compiled = re2.compile(pattern, options=options)
+    except re2.error as exc:
         raise EvalConfigError(f"Invalid regular expression: {exc}") from exc
     return passed(compiled.search(as_text(ctx.output)) is not None)
 
@@ -86,9 +98,9 @@ def json_schema(ctx: EvalContext, config: dict[str, Any]) -> EvalResult:
 
 def similarity(ctx: EvalContext, config: dict[str, Any]) -> EvalResult:
     _need_expected(ctx)
-    ratio = difflib.SequenceMatcher(
-        None, _norm(as_text(ctx.output), config), _norm(as_text(ctx.expected), config)
-    ).ratio()
+    actual = _norm(as_text(ctx.output), config)[:MAX_SIMILARITY_CHARS]
+    expected = _norm(as_text(ctx.expected), config)[:MAX_SIMILARITY_CHARS]
+    ratio = difflib.SequenceMatcher(None, actual, expected).ratio()
     return EvalResult(value=round(ratio, 4))
 
 

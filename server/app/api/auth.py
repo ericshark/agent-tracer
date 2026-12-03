@@ -1,11 +1,14 @@
+import asyncio
 from datetime import timedelta
 from secrets import token_urlsafe
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import SESSION_COOKIE, SESSION_SECONDS, enforce_auth_rate_limit, get_current_user
+from app.api.live import invalidate_session, invalidate_user_sessions
 from app.config import get_settings
 from app.core.security import hash_api_key, hash_password, verify_password
 from app.db import get_db
@@ -31,9 +34,16 @@ async def register(
     existing = await db.execute(select(User).where(User.email == email))
     if existing.scalar_one_or_none() is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, "An account with this email already exists")
-    user = User(email=email, name=payload.name, password_hash=hash_password(payload.password))
+    password_hash = await asyncio.to_thread(hash_password, payload.password)
+    user = User(email=email, name=payload.name, password_hash=password_hash)
     db.add(user)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "An account with this email already exists"
+        ) from None
     await start_session(request, response, db, user)
     return UserOut.model_validate(user)
 
@@ -53,9 +63,9 @@ async def login(
     user = result.scalar_one_or_none()
     # Verify against a constant dummy hash on unknown emails to keep timing uniform.
     if user is None:
-        verify_password(payload.password, _DUMMY_HASH)
+        await asyncio.to_thread(verify_password, payload.password, _DUMMY_HASH)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid email or password")
-    if not verify_password(payload.password, user.password_hash):
+    if not await asyncio.to_thread(verify_password, payload.password, user.password_hash):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid email or password")
     await start_session(request, response, db, user)
     return UserOut.model_validate(user)
@@ -70,9 +80,9 @@ async def start_session(request: Request, response: Response, db: AsyncSession, 
     previous = request.cookies.get(SESSION_COOKIE)
     await db.execute(delete(BrowserSession).where(BrowserSession.expires_at <= utcnow()))
     if previous:
-        await db.execute(
-            delete(BrowserSession).where(BrowserSession.token_hash == hash_api_key(previous))
-        )
+        prev_hash = hash_api_key(previous)
+        await db.execute(delete(BrowserSession).where(BrowserSession.token_hash == prev_hash))
+        invalidate_session(prev_hash)
     token = token_urlsafe(32)
     db.add(
         BrowserSession(
@@ -96,10 +106,10 @@ async def start_session(request: Request, response: Response, db: AsyncSession, 
 async def logout(request: Request, response: Response, db: AsyncSession = Depends(get_db)) -> None:
     token = request.cookies.get(SESSION_COOKIE)
     if token:
-        await db.execute(
-            delete(BrowserSession).where(BrowserSession.token_hash == hash_api_key(token))
-        )
+        token_hash = hash_api_key(token)
+        await db.execute(delete(BrowserSession).where(BrowserSession.token_hash == token_hash))
         await db.commit()
+        invalidate_session(token_hash)
     response.delete_cookie(
         SESSION_COOKIE,
         httponly=True,
@@ -113,14 +123,19 @@ async def logout(request: Request, response: Response, db: AsyncSession = Depend
 )
 async def delete_account(
     payload: DeleteAccountRequest,
+    request: Request,
     response: Response,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> None:
-    if not verify_password(payload.password, user.password_hash):
+    if not await asyncio.to_thread(verify_password, payload.password, user.password_hash):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Incorrect password")
     await db.execute(delete(User).where(User.id == user.id))
     await db.commit()
+    invalidate_user_sessions(user.id)
+    token = request.cookies.get(SESSION_COOKIE)
+    if token:
+        invalidate_session(hash_api_key(token))
     response.delete_cookie(
         SESSION_COOKIE,
         httponly=True,

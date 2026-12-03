@@ -29,6 +29,42 @@ from app.models import ProviderCredential
 DEFAULT_MAX_TOKENS = 4096
 REQUEST_TIMEOUT_SECONDS = 120.0
 PROVIDERS = ("simulation", "anthropic", "openai")
+OPENAI_MAX_ATTEMPTS = 3
+OPENAI_RETRYABLE_STATUSES = {429, 502, 503, 504}
+OPENAI_MAX_RETRY_AFTER_SECONDS = 10.0
+
+_http_client: httpx.AsyncClient | None = None
+
+
+def get_http_client() -> httpx.AsyncClient:
+    """Return a shared pooled AsyncClient for outbound LLM API calls."""
+    global _http_client
+    if _http_client is None or _http_client.is_closed:
+        _http_client = httpx.AsyncClient(
+            timeout=REQUEST_TIMEOUT_SECONDS,
+            follow_redirects=False,
+            trust_env=False,
+        )
+    return _http_client
+
+
+async def close_http_client() -> None:
+    """Close the shared pooled AsyncClient on application shutdown."""
+    global _http_client
+    if _http_client is not None and not _http_client.is_closed:
+        await _http_client.aclose()
+    _http_client = None
+
+
+def _retry_delay(attempt: int, retry_after: str | None) -> float:
+    if retry_after:
+        try:
+            parsed = float(retry_after.strip())
+            if parsed >= 0:
+                return min(parsed, OPENAI_MAX_RETRY_AFTER_SECONDS)
+        except ValueError:
+            pass
+    return min(OPENAI_MAX_RETRY_AFTER_SECONDS, 0.5 * (2**attempt))
 
 # (api_key, base_url) per provider name.
 Credentials = dict[str, tuple[str, str | None]]
@@ -301,14 +337,27 @@ async def _run_openai(cred: tuple[str, str | None], request: LLMRequest) -> LLMR
             "json_schema": {"name": "response", "schema": request.json_schema, "strict": True},
         }
 
-    async with httpx.AsyncClient(
-        timeout=REQUEST_TIMEOUT_SECONDS, follow_redirects=False, trust_env=False
-    ) as client:
-        response = await client.post(
-            url, json=body, headers={"Authorization": f"Bearer {api_key}"}
-        )
+    client = get_http_client()
+    headers = {"Authorization": f"Bearer {api_key}"}
+    response: httpx.Response | None = None
+    for attempt in range(OPENAI_MAX_ATTEMPTS):
+        try:
+            response = await client.post(url, json=body, headers=headers)
+        except httpx.TimeoutException:
+            if attempt >= OPENAI_MAX_ATTEMPTS - 1:
+                raise
+            await asyncio.sleep(_retry_delay(attempt, None))
+            continue
+        if (
+            response.status_code in OPENAI_RETRYABLE_STATUSES
+            and attempt < OPENAI_MAX_ATTEMPTS - 1
+        ):
+            await asyncio.sleep(_retry_delay(attempt, response.headers.get("retry-after")))
+            continue
         response.raise_for_status()
-        data = response.json()
+        break
+    assert response is not None
+    data = response.json()
     choice = (data.get("choices") or [{}])[0]
     usage = data.get("usage") or {}
     cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")

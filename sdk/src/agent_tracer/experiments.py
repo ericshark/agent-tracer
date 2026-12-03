@@ -141,6 +141,31 @@ def _as_items(tracer: Any, dataset: Any) -> tuple[str | None, list[DatasetItem]]
     return None, items
 
 
+def _experiment_url(api: Any, tracer: Any, experiment_id: str, ui_base_url: str | None) -> str:
+    resolved_ui = ui_base_url or getattr(tracer, "ui_base_url", None)
+    if resolved_ui:
+        return f"{resolved_ui.rstrip('/')}/experiments/{experiment_id}"
+    return f"{api.base_url}/api/experiments/{experiment_id}"
+
+
+def _build_upload_payload(
+    items: list[DatasetItem], results: list[ItemResult]
+) -> list[dict[str, Any]]:
+    return [
+        {
+            "dataset_item_id": item.id or None,
+            "input": safe_json(result.input),
+            "expected_output": safe_json(result.expected_output),
+            "output": result.output,
+            "error": result.error,
+            "trace_id": result.trace_id,
+            "latency_ms": result.latency_ms,
+            "scores": [{k: v for k, v in s.items() if v is not None} for s in result.scores],
+        }
+        for item, result in zip(items, results)
+    ]
+
+
 def run_experiment(
     tracer: Any,
     name: str,
@@ -154,6 +179,7 @@ def run_experiment(
     description: str | None = None,
     wait: bool = True,
     timeout: float = 600.0,
+    ui_base_url: str | None = None,
 ) -> ExperimentResult:
     dataset_name, items = _as_items(tracer, dataset)
     if not items:
@@ -217,19 +243,7 @@ def run_experiment(
 
     # Traces must be on the server before trajectory evaluators look for them.
     tracer.flush()
-    payload = [
-        {
-            "dataset_item_id": item.id or None,
-            "input": safe_json(result.input),
-            "expected_output": safe_json(result.expected_output),
-            "output": result.output,
-            "error": result.error,
-            "trace_id": result.trace_id,
-            "latency_ms": result.latency_ms,
-            "scores": [{k: v for k, v in s.items() if v is not None} for s in result.scores],
-        }
-        for item, result in zip(items, results)
-    ]
+    payload = _build_upload_payload(items, results)
     for start in range(0, len(payload), _UPLOAD_BATCH):
         api.post(
             f"/v1/experiments/{experiment_id}/items",
@@ -249,7 +263,144 @@ def run_experiment(
         id=experiment_id,
         name=name,
         status=state["status"],
-        url=f"{api.base_url}/api/experiments/{experiment_id}",
+        url=_experiment_url(api, tracer, experiment_id, ui_base_url),
+        scores={k: v.get("mean") for k, v in (summary.get("scores") or {}).items()},
+        summary=summary,
+        items=results,
+    )
+
+
+async def _call_evaluator_async(
+    func: Callable, item: DatasetItem, output: Any
+) -> dict[str, Any] | None:
+    available = {
+        "output": output,
+        "expected": item.expected_output,
+        "input": item.input,
+        "metadata": item.metadata,
+    }
+    params = inspect.signature(func).parameters
+    kwargs = {k: v for k, v in available.items() if k in params}
+    result = func(**kwargs)
+    if inspect.isawaitable(result):
+        result = await result
+    if result is None:
+        return None
+    comment = None
+    if isinstance(result, tuple) and len(result) == 2:
+        result, comment = result
+    score_name = getattr(func, "score_name", None) or getattr(func, "__name__", "score")
+    return {"name": score_name, "value": result, "comment": comment}
+
+
+async def async_run_experiment(
+    tracer: Any,
+    name: str,
+    *,
+    dataset: str | Dataset | Iterable[Any],
+    task: Callable[[Any], Any],
+    evaluators: Iterable[Callable] = (),
+    server_evaluators: Iterable[str] = (),
+    concurrency: int = 4,
+    metadata: dict[str, Any] | None = None,
+    description: str | None = None,
+    wait: bool = True,
+    timeout: float = 600.0,
+    ui_base_url: str | None = None,
+) -> ExperimentResult:
+    """Async variant of `run_experiment` that executes async tasks natively on
+    the caller's event loop."""
+    dataset_name, items = await asyncio.to_thread(_as_items, tracer, dataset)
+    if not items:
+        raise ValueError("The dataset has no items")
+    local = list(evaluators)
+    api = tracer._api
+
+    created = await asyncio.to_thread(
+        api.post,
+        "/v1/experiments",
+        {
+            "name": name,
+            "description": description,
+            "dataset": dataset_name,
+            "evaluators": list(server_evaluators),
+            "metadata": {**(await asyncio.to_thread(_git_metadata)), **(metadata or {})} or None,
+        },
+    )
+    experiment_id = created["id"]
+    sem = asyncio.Semaphore(max(1, concurrency))
+
+    async def run_one(item: DatasetItem) -> ItemResult:
+        async with sem:
+            started = time.monotonic()
+            output: Any = None
+            error: str | None = None
+            trace_id: str | None = None
+            try:
+                with tracer.trace(
+                    name,
+                    environment="experiment",
+                    metadata={
+                        "experiment_id": experiment_id,
+                        "dataset_item_id": item.id or None,
+                    },
+                ) as trace:
+                    trace_id = trace.trace_id
+                    with tracer.span("task", kind="CHAIN", input=item.input) as span:
+                        res = task(item.input)
+                        output = await res if inspect.isawaitable(res) else res
+                        span.set_output(output)
+            except Exception as exc:
+                error = f"{type(exc).__name__}: {exc}"[:8000]
+            result = ItemResult(
+                input=item.input,
+                expected_output=item.expected_output,
+                output=safe_json(output),
+                error=error,
+                trace_id=trace_id,
+                latency_ms=round((time.monotonic() - started) * 1000.0, 3),
+            )
+            if error is None:
+                for func in local:
+                    try:
+                        score = await _call_evaluator_async(func, item, output)
+                    except Exception as exc:
+                        score = None
+                        label = getattr(
+                            func, "score_name", getattr(func, "__name__", "evaluator")
+                        )
+                        tracer_logger().warning(
+                            "agent-tracer: evaluator %s failed: %s", label, exc
+                        )
+                    if score is not None:
+                        result.scores.append(score)
+            return result
+
+    results = list(await asyncio.gather(*(run_one(item) for item in items)))
+
+    await asyncio.to_thread(tracer.flush)
+    payload = _build_upload_payload(items, results)
+    for start in range(0, len(payload), _UPLOAD_BATCH):
+        await asyncio.to_thread(
+            api.post,
+            f"/v1/experiments/{experiment_id}/items",
+            {"items": payload[start : start + _UPLOAD_BATCH]},
+        )
+    state = await asyncio.to_thread(api.post, f"/v1/experiments/{experiment_id}/complete", {})
+
+    deadline = time.monotonic() + timeout
+    while wait and state["status"] not in ("completed", "failed"):
+        if time.monotonic() >= deadline:
+            break
+        await asyncio.sleep(1.0)
+        state = await asyncio.to_thread(api.get, f"/v1/experiments/{experiment_id}")
+
+    summary = state.get("summary") or {}
+    return ExperimentResult(
+        id=experiment_id,
+        name=name,
+        status=state["status"],
+        url=_experiment_url(api, tracer, experiment_id, ui_base_url),
         scores={k: v.get("mean") for k, v in (summary.get("scores") or {}).items()},
         summary=summary,
         items=results,

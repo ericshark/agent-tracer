@@ -4,13 +4,17 @@ import secrets
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import Fernet, InvalidToken, MultiFernet
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from app.config import get_settings
 
 _hasher = PasswordHasher()
 
 API_KEY_PREFIX = "at_"
+_HKDF_SALT = b"agent-tracer-fernet-v1"
+_HKDF_INFO = b"provider-credentials"
 
 
 def hash_password(password: str) -> str:
@@ -40,10 +44,33 @@ def generate_share_token() -> str:
     return secrets.token_urlsafe(32)
 
 
-def _fernet() -> Fernet:
-    # Derive a stable 32-byte Fernet key from SECRET_KEY.
-    digest = hashlib.sha256(get_settings().secret_key.encode()).digest()
+def _hkdf_fernet(secret: str) -> Fernet:
+    key = HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=_HKDF_SALT,
+        info=_HKDF_INFO,
+    ).derive(secret.encode())
+    return Fernet(base64.urlsafe_b64encode(key))
+
+
+def _legacy_sha256_fernet(secret: str) -> Fernet:
+    digest = hashlib.sha256(secret.encode()).digest()
     return Fernet(base64.urlsafe_b64encode(digest))
+
+
+def _fernet() -> MultiFernet:
+    """Derive a MultiFernet supporting HKDF primary, legacy SHA-256 fallback,
+    and optional `SECRET_KEY_PREVIOUS` rotation."""
+    settings = get_settings()
+    keys = [
+        _hkdf_fernet(settings.secret_key),
+        _legacy_sha256_fernet(settings.secret_key),
+    ]
+    if settings.secret_key_previous:
+        keys.append(_hkdf_fernet(settings.secret_key_previous))
+        keys.append(_legacy_sha256_fernet(settings.secret_key_previous))
+    return MultiFernet(keys)
 
 
 def encrypt_secret(value: str) -> str:
@@ -53,6 +80,13 @@ def encrypt_secret(value: str) -> str:
 def decrypt_secret(value: str) -> str | None:
     try:
         return _fernet().decrypt(value.encode()).decode()
+    except (InvalidToken, Exception):
+        return None
+
+
+def rotate_secret(value: str) -> str | None:
+    try:
+        return _fernet().rotate(value.encode()).decode()
     except (InvalidToken, Exception):
         return None
 

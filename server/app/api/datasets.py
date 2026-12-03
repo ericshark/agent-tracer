@@ -1,7 +1,8 @@
+import re
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,7 +16,7 @@ from app.api.deps import (
 from app.core.datasets import (
     DatasetError,
     add_items,
-    export_jsonl,
+    format_jsonl_item,
     item_counts,
     item_from_span,
     parse_import,
@@ -247,17 +248,31 @@ async def import_items(
     return [DatasetItemOut.model_validate(r) for r in rows]
 
 
-@router.get("/api/datasets/{dataset_id}/export", response_class=PlainTextResponse)
+def _safe_filename(name: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-.")
+    return cleaned or "dataset"
+
+
+@router.get("/api/datasets/{dataset_id}/export")
 async def export_items(
     dataset: Dataset = Depends(get_owned_dataset), db: AsyncSession = Depends(get_db)
-) -> PlainTextResponse:
-    result = await db.execute(
+) -> StreamingResponse:
+    query = (
         select(DatasetItem)
         .where(DatasetItem.dataset_id == dataset.id, DatasetItem.archived_at.is_(None))
         .order_by(DatasetItem.created_at, DatasetItem.id)
     )
-    return PlainTextResponse(
-        export_jsonl(list(result.scalars())), media_type="application/x-ndjson"
+
+    async def generate():
+        stream = await db.stream_scalars(query.execution_options(yield_per=200))
+        async for item in stream:
+            yield format_jsonl_item(item)
+
+    filename = f"{_safe_filename(dataset.name)}.jsonl"
+    return StreamingResponse(
+        generate(),
+        media_type="application/x-ndjson",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 

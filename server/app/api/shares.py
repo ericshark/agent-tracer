@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.access import can_access, load_trace
-from app.api.deps import get_current_user
+from app.api.deps import enforce_share_rate_limit, get_current_user
 from app.core.security import generate_share_token
 from app.core.timeutil import as_utc
 from app.db import get_db
@@ -96,14 +96,22 @@ async def preview_share(
     return public_projection(await load_trace(db, user, trace_pk, with_spans=False))
 
 
-@router.post("/share", response_model=PublicTraceOut)
+@router.post(
+    "/share",
+    response_model=PublicTraceOut,
+    dependencies=[Depends(enforce_share_rate_limit)],
+)
 async def lookup_share(
     payload: ShareLookup, response: Response, db: AsyncSession = Depends(get_db)
 ) -> PublicTraceOut:
     return await view_shared_trace(payload.token, response, db)
 
 
-@router.get("/share/{token}", response_model=PublicTraceOut)
+@router.get(
+    "/share/{token}",
+    response_model=PublicTraceOut,
+    dependencies=[Depends(enforce_share_rate_limit)],
+)
 async def view_shared_trace(
     token: str,
     response: Response,

@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import httpx
@@ -122,3 +123,38 @@ def test_async_task_and_empty_dataset():
     assert result.items[0].output == 4
     with pytest.raises(ValueError, match="no items"):
         tracer.experiment("empty", dataset=[], task=task)
+
+
+def test_async_experiment_runs_on_caller_loop_and_ui_base_url():
+    calls = []
+    tracer = make_tracer(calls)
+
+    async def main():
+        caller_loop = asyncio.get_running_loop()
+        seen_loops = []
+
+        async def task(value):
+            seen_loops.append(asyncio.get_running_loop())
+            await asyncio.sleep(0)
+            return value.upper()
+
+        result = await tracer.async_experiment(
+            "native-async",
+            dataset=[
+                {"input": "x", "expected_output": "X"},
+                {"input": "y", "expected_output": "Y"},
+            ],
+            task=task,
+            evaluators=[exact],
+            concurrency=2,
+            ui_base_url="https://app.agenttracer.dev/",
+        )
+        assert seen_loops == [caller_loop, caller_loop]
+        return result
+
+    result = asyncio.run(main())
+    assert result.status == "completed"
+    assert [i.output for i in result.items] == ["X", "Y"]
+    assert result.url == "https://app.agenttracer.dev/experiments/exp-1"
+    uploaded = next(body for _, path, body in calls if path.endswith("/items"))["items"]
+    assert all({"name": "exact", "value": True} in item["scores"] for item in uploaded)

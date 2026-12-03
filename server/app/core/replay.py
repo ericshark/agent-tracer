@@ -9,6 +9,7 @@ Safety model
 
 import time
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.llm import (
@@ -20,8 +21,8 @@ from app.core.llm import (
     load_credentials,
     parse_llm_input,
 )
-from app.core.pricing import estimate_cost
-from app.models import Replay, Span, User
+from app.core.pricing import build_price_table, estimate_cost
+from app.models import ModelPrice, Replay, Span, User
 from app.schemas.replay import ReplayCreate
 
 
@@ -59,6 +60,10 @@ async def execute_replay(
     extra_params = {k: v for k, v in params.items() if k != "max_tokens"}
 
     creds = await load_credentials(db, span.project_id)
+    overrides = await db.execute(
+        select(ModelPrice).where(ModelPrice.project_id == span.project_id)
+    )
+    prices = build_price_table(overrides.scalars())
     provider = payload.provider or infer_provider(model, creds)
 
     replay_input = {
@@ -97,6 +102,7 @@ async def execute_replay(
                 output_tokens,
                 result.cache_read_tokens,
                 result.cache_creation_tokens,
+                prices,
             )
     except LLMConfigError as exc:
         raise ReplayError(str(exc)) from exc

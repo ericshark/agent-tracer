@@ -7,7 +7,8 @@ os.environ.setdefault("ENVIRONMENT", "test")
 os.environ.setdefault("CORS_ORIGINS", "http://test")
 
 import pytest
-from app.api.deps import auth_rate_limiter
+from app.api.deps import auth_rate_limiter, ingest_rate_limiter, share_rate_limiter
+from app.api.live import reset_live_state
 from app.db import enable_sqlite_foreign_keys, set_engine_for_testing
 from app.main import app
 from app.models import Base
@@ -42,6 +43,9 @@ async def engine():
 @pytest.fixture
 async def client(engine):
     auth_rate_limiter.reset()
+    ingest_rate_limiter.reset()
+    share_rate_limiter.reset()
+    reset_live_state()
     transport = ASGITransport(app=app)
     async with AsyncClient(
         transport=transport, base_url="http://test", headers={"Origin": "http://test"}

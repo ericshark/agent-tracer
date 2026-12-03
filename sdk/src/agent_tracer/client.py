@@ -53,10 +53,12 @@ class AgentTracer:
         exporter: ExporterLike | None = None,
         environment: str | None = None,
         release: str | None = None,
+        ui_base_url: str | None = None,
     ) -> None:
         # Stamped on every trace unless overridden per trace.
         self.environment = environment or os.environ.get("AGENT_TRACER_ENVIRONMENT")
         self.release = release or os.environ.get("AGENT_TRACER_RELEASE")
+        self.ui_base_url = ui_base_url or os.environ.get("AGENT_TRACER_UI_URL")
         api_key = api_key or os.environ.get("AGENT_TRACER_API_KEY")
         base_url = (
             base_url
@@ -137,6 +139,7 @@ class AgentTracer:
         if none is active). Exceptions are recorded and re-raised."""
         trace = _current_trace.get()
         implicit_trace_token = None
+        implicit_trace: TraceHandle | None = None
         if trace is None:
             trace = TraceHandle(
                 self,
@@ -147,6 +150,7 @@ class AgentTracer:
             )
             self._exporter.enqueue_trace(trace.to_payload())
             implicit_trace_token = _current_trace.set(trace)
+            implicit_trace = trace
 
         parent = _current_span.get()
         span = SpanHandle(
@@ -161,6 +165,7 @@ class AgentTracer:
             model=model,
         )
         span._trace = trace
+        span._implicit_trace = implicit_trace
         # Ship the start immediately so the live view shows in-flight work.
         self._exporter.enqueue_span(span.to_payload(partial=True))
         span_token = _current_span.set(span)
@@ -318,21 +323,32 @@ class AgentTracer:
 
         See `agent_tracer.experiments.run_experiment` for the arguments:
         `dataset`, `task`, `evaluators`, `server_evaluators`, `concurrency`,
-        `metadata`, `wait`, `timeout`.
+        `metadata`, `wait`, `timeout`, `ui_base_url`.
         """
         from .experiments import run_experiment
 
         return run_experiment(self, name, **kwargs)
 
+    async def async_experiment(self, name: str, **kwargs: Any) -> Any:
+        """Run an async `task` natively on the caller's event loop over a dataset.
+
+        Accepts the same keyword arguments as `experiment()`.
+        """
+        from .experiments import async_run_experiment
+
+        return await async_run_experiment(self, name, **kwargs)
+
     # -------------------------------------------------------------- plumbing
 
     def _finish_span(self, span: SpanHandle) -> None:
         self._exporter.enqueue_span(span.to_payload())
-        # A finishing root span closes its (explicitly-named or implicit) trace.
-        trace = getattr(span, "_trace", None)
-        if trace is not None and span.parent_span_id is None:
-            trace.status = "error" if span.status == "error" else "ok"
-            self._exporter.enqueue_trace(trace.to_payload())
+        # Auto-close only implicit traces; explicit `with tracer.trace(...)`
+        # closes in its own `finally:` block so sibling root spans never
+        # prematurely mark the trace complete.
+        implicit_trace = getattr(span, "_implicit_trace", None)
+        if implicit_trace is not None and span.parent_span_id is None:
+            implicit_trace.status = "error" if span.status == "error" else "ok"
+            self._exporter.enqueue_trace(implicit_trace.to_payload())
 
     def flush(self, timeout: float = 10.0) -> bool:
         """Block until all queued telemetry has been delivered."""
@@ -341,6 +357,12 @@ class AgentTracer:
     def shutdown(self, timeout: float = 10.0) -> None:
         self._exporter.shutdown(timeout)
         self._api.close()
+
+    def __enter__(self) -> AgentTracer:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.shutdown()
 
 
 def current_span() -> SpanHandle | None:

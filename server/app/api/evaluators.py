@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 from dataclasses import asdict
 
@@ -11,9 +12,10 @@ from app.core.evals.base import EvalConfigError
 from app.core.evals.registry import TEMPLATES, run_evaluator, validate_config
 from app.core.experiments import context_for_trace
 from app.core.llm import load_credentials
+from app.core.pricing import build_price_table
 from app.core.scores import publish_score, upsert_score
 from app.db import get_db
-from app.models import Evaluator, Project, Span, Trace, User
+from app.models import Evaluator, ModelPrice, Project, Span, Trace, User
 from app.schemas.experiments import (
     DryRun,
     EvalResultOut,
@@ -155,8 +157,10 @@ async def dry_run(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Trace not found")
     ctx = context_for_trace(trace, _pick_span(trace, payload.span_pk), payload.expected)
     creds = await load_credentials(db, project.id)
+    overrides = await db.execute(select(ModelPrice).where(ModelPrice.project_id == project.id))
+    prices = build_price_table(overrides.scalars())
     try:
-        result = await run_evaluator(payload.template, payload.config, ctx, creds)
+        result = await run_evaluator(payload.template, payload.config, ctx, creds, prices=prices)
     except Exception as exc:  # provider/network failure
         return EvalResultOut(
             value=None, data_type="numeric", error=f"{type(exc).__name__}: {exc}"[:1000]
@@ -187,17 +191,33 @@ async def evaluate_trace(
 
     ctx = context_for_trace(trace, span)
     creds = await load_credentials(db, trace.project_id)
+    overrides = await db.execute(
+        select(ModelPrice).where(ModelPrice.project_id == trace.project_id)
+    )
+    prices = build_price_table(overrides.scalars())
+
+    sem = asyncio.Semaphore(4)
+
+    async def _run_one(evaluator: Evaluator):
+        async with sem:
+            try:
+                return evaluator, await run_evaluator(
+                    evaluator.template, evaluator.config, ctx, creds, prices=prices
+                ), None
+            except Exception as exc:
+                return evaluator, None, f"{type(exc).__name__}: {exc}"[:1000]
+
+    ran = await asyncio.gather(*(_run_one(ev) for ev in evaluators))
+
     out, saved = [], []
-    for evaluator in evaluators:
-        try:
-            res = await run_evaluator(evaluator.template, evaluator.config, ctx, creds)
-        except Exception as exc:
+    for evaluator, res, err in ran:
+        if err is not None or res is None:
             out.append(
                 EvalResultOut(
                     name=evaluator.name,
                     value=None,
                     data_type="numeric",
-                    error=f"{type(exc).__name__}: {exc}"[:1000],
+                    error=err,
                 )
             )
             continue

@@ -1,8 +1,9 @@
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import Integer, and_, case, cast, func, literal, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.access import can_access, load_trace
@@ -142,6 +143,93 @@ async def delete_score(
     await db.commit()
 
 
+async def _score_summary_postgres(
+    db: AsyncSession, project: Project, hours: int, cutoff: datetime
+) -> list[ScoreSummary]:
+    bucket_count = min(30, max(12, hours // 24 or 12))
+    width = timedelta(hours=hours) / bucket_count
+    width_sec = width.total_seconds()
+    base_where = (Score.project_id == project.id, Score.created_at >= cutoff, NOT_EXPERIMENT)
+
+    totals_rows = (
+        await db.execute(
+            select(
+                Score.name,
+                func.min(Score.data_type),
+                func.count(Score.id),
+                func.avg(Score.value),
+                func.min(Score.value),
+                func.max(Score.value),
+            )
+            .join(Trace, Score.trace_pk == Trace.id)
+            .where(*base_where)
+            .group_by(Score.name)
+            .order_by(Score.name)
+        )
+    ).all()
+    if not totals_rows:
+        return []
+
+    raw_idx = cast(
+        func.floor(func.extract("epoch", Score.created_at - cutoff) / width_sec), Integer
+    )
+    bucket_idx = func.least(bucket_count - 1, func.greatest(0, raw_idx))
+    series_rows = (
+        await db.execute(
+            select(Score.name, bucket_idx.label("idx"), func.count(Score.id), func.avg(Score.value))
+            .join(Trace, Score.trace_pk == Trace.id)
+            .where(*base_where)
+            .group_by(Score.name, bucket_idx)
+        )
+    ).all()
+    series_map: dict[tuple[str, int], tuple[int, float | None]] = {
+        (name, int(idx)): (int(cnt), round(float(avg_v), 4) if avg_v is not None else None)
+        for name, idx, cnt, avg_v in series_rows
+    }
+
+    label_expr = case(
+        (
+            and_(Score.data_type == "boolean", Score.value.is_not(None)),
+            case((Score.value >= 0.5, literal("true")), else_=literal("false")),
+        ),
+        else_=Score.string_value,
+    )
+    dist_rows = (
+        await db.execute(
+            select(Score.name, label_expr.label("label"), func.count(Score.id))
+            .join(Trace, Score.trace_pk == Trace.id)
+            .where(*base_where, label_expr.is_not(None))
+            .group_by(Score.name, label_expr)
+        )
+    ).all()
+    dist_map: dict[str, dict[str, int]] = {}
+    for name, label, cnt in dist_rows:
+        dist_map.setdefault(name, {})[str(label)] = int(cnt)
+
+    summaries = []
+    for name, data_type, cnt, avg_v, min_v, max_v in totals_rows:
+        summaries.append(
+            ScoreSummary(
+                name=name,
+                data_type=data_type,
+                count=int(cnt),
+                mean=round(float(avg_v), 4) if avg_v is not None else None,
+                min=float(min_v) if min_v is not None else None,
+                max=float(max_v) if max_v is not None else None,
+                distribution=dist_map.get(name, {}),
+                series=[
+                    ScoreSeriesPoint(
+                        bucket_start=cutoff + i * width,
+                        count=series_map.get((name, i), (0, None))[0],
+                        mean=series_map.get((name, i), (0, None))[1],
+                    )
+                    for i in range(bucket_count)
+                ],
+            )
+        )
+    return summaries
+
+
 @router.get("/api/projects/{project_id}/scores/summary", response_model=list[ScoreSummary])
 async def score_summary(
     project: Project = Depends(get_owned_project),
@@ -150,6 +238,9 @@ async def score_summary(
 ) -> list[ScoreSummary]:
     """Per score name: count, mean, range, label distribution and a time series."""
     cutoff = utcnow() - timedelta(hours=hours)
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        return await _score_summary_postgres(db, project, hours, cutoff)
     rows = (
         await db.execute(
             select(Score.name, Score.data_type, Score.value, Score.string_value, Score.created_at)
@@ -230,23 +321,30 @@ async def put_score_config(
 ) -> ScoreConfigOut:
     if payload.data_type == "categorical" and not payload.categories:
         raise HTTPException(422, "A categorical score needs categories")
-    result = await db.execute(
-        select(ScoreConfig).where(
-            ScoreConfig.project_id == project.id, ScoreConfig.name == payload.name
+    for attempt in range(2):
+        result = await db.execute(
+            select(ScoreConfig).where(
+                ScoreConfig.project_id == project.id, ScoreConfig.name == payload.name
+            )
         )
-    )
-    config = result.scalar_one_or_none()
-    if config is None:
-        config = ScoreConfig(project_id=project.id, name=payload.name)
-        db.add(config)
-    config.data_type = payload.data_type
-    config.min_value = payload.min_value
-    config.max_value = payload.max_value
-    config.categories = payload.categories
-    config.description = payload.description
-    await db.commit()
-    await db.refresh(config)
-    return ScoreConfigOut.model_validate(config)
+        config = result.scalar_one_or_none()
+        if config is None:
+            config = ScoreConfig(project_id=project.id, name=payload.name)
+            db.add(config)
+        config.data_type = payload.data_type
+        config.min_value = payload.min_value
+        config.max_value = payload.max_value
+        config.categories = payload.categories
+        config.description = payload.description
+        try:
+            await db.commit()
+            await db.refresh(config)
+            return ScoreConfigOut.model_validate(config)
+        except IntegrityError:
+            await db.rollback()
+            if attempt == 1:
+                raise
+    raise HTTPException(status.HTTP_409_CONFLICT, "Score config conflict")
 
 
 @router.delete(

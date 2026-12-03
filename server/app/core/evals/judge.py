@@ -13,7 +13,10 @@ from typing import Any
 from app.config import get_settings
 from app.core.evals.base import EvalConfigError, EvalContext, EvalResult, as_text
 from app.core.llm import Credentials, LLMRequest, complete, infer_provider
-from app.core.pricing import estimate_cost
+from app.core.pricing import PriceTable, estimate_cost
+
+MAX_JUDGE_FIELD_CHARS = 32_000
+_CLOSING_TAG_RE = re.compile(r"</\s*([A-Za-z_][A-Za-z0-9_-]*)\s*>")
 
 JUDGE_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -93,6 +96,12 @@ def _trajectory_text(ctx: EvalContext, limit: int = 40) -> str:
     return "\n".join(lines)
 
 
+def _sanitize_xml_field(text: str, limit: int = MAX_JUDGE_FIELD_CHARS) -> str:
+    if len(text) > limit:
+        text = text[:limit] + "\n…[truncated]"
+    return _CLOSING_TAG_RE.sub(r"&lt;/\1&gt;", text)
+
+
 def build_prompt(template: str, ctx: EvalContext, config: dict[str, Any]) -> str:
     if template == "custom":
         rubric = str(config.get("rubric") or "").strip()
@@ -105,12 +114,15 @@ def build_prompt(template: str, ctx: EvalContext, config: dict[str, Any]) -> str
     if "expected" in needs and ctx.expected is None:
         raise EvalConfigError("This judge needs an expected output")
 
-    parts = [f"<rubric>\n{rubric}\n</rubric>", f"<input>\n{as_text(ctx.input)}\n</input>"]
+    parts = [
+        f"<rubric>\n{_sanitize_xml_field(rubric)}\n</rubric>",
+        f"<input>\n{_sanitize_xml_field(as_text(ctx.input))}\n</input>",
+    ]
     if ctx.expected is not None:
-        parts.append(f"<reference>\n{as_text(ctx.expected)}\n</reference>")
+        parts.append(f"<reference>\n{_sanitize_xml_field(as_text(ctx.expected))}\n</reference>")
     if ctx.spans:
-        parts.append(f"<trajectory>\n{_trajectory_text(ctx)}\n</trajectory>")
-    parts.append(f"<output>\n{as_text(ctx.output)}\n</output>")
+        parts.append(f"<trajectory>\n{_sanitize_xml_field(_trajectory_text(ctx))}\n</trajectory>")
+    parts.append(f"<output>\n{_sanitize_xml_field(as_text(ctx.output))}\n</output>")
     return "\n\n".join(parts)
 
 
@@ -125,7 +137,9 @@ def simulated_rating(template: str, ctx: EvalContext) -> tuple[int, str]:
     if not output.strip():
         return 1, "The output is empty."
     if template == "correctness" and ctx.expected is not None:
-        ratio = difflib.SequenceMatcher(None, output.lower(), as_text(ctx.expected).lower()).ratio()
+        ratio = difflib.SequenceMatcher(
+            None, output.lower()[:16_000], as_text(ctx.expected).lower()[:16_000]
+        ).ratio()
         return 1 + round(ratio * 4), f"Text similarity to the reference is {ratio:.2f}."
     if template == "task_completion" and ctx.spans:
         failed = [s.name for s in ctx.spans if s.status == "error"]
@@ -138,7 +152,11 @@ def simulated_rating(template: str, ctx: EvalContext) -> tuple[int, str]:
 
 
 async def run_judge(
-    template: str, ctx: EvalContext, config: dict[str, Any], creds: Credentials
+    template: str,
+    ctx: EvalContext,
+    config: dict[str, Any],
+    creds: Credentials,
+    prices: PriceTable | None = None,
 ) -> EvalResult:
     prompt = build_prompt(template, ctx, config)
     model = config.get("model") or get_settings().default_judge_model
@@ -186,6 +204,7 @@ async def run_judge(
                 result.output_tokens,
                 result.cache_read_tokens,
                 result.cache_creation_tokens,
+                prices,
             ),
         },
     )

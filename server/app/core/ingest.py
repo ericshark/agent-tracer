@@ -5,10 +5,15 @@ start time and complete it later — that is what makes the live view live.
 Trace aggregates are recomputed inside the same transaction.
 """
 
+import asyncio
 import logging
+import uuid
 from collections import defaultdict
 
-from sqlalchemy import select
+from sqlalchemy import case, func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.events import broker, project_channel
@@ -20,34 +25,111 @@ from app.schemas.traces import SpanOut, TraceSummary
 
 logger = logging.getLogger(__name__)
 
+_SQLITE_MAX_RETRIES = 5
+
+
+def _is_postgres(db: AsyncSession) -> bool:
+    bind = db.get_bind()
+    return bind is not None and bind.dialect.name == "postgresql"
+
 
 async def ingest_batch(
     db: AsyncSession,
     project: Project,
     traces_in: list[TraceIn],
     spans_in: list[SpanIn],
+    *,
+    commit: bool = True,
 ) -> tuple[int, int]:
     trace_meta: dict[str, TraceIn] = {t.trace_id: t for t in traces_in}
     spans_by_trace: dict[str, list[SpanIn]] = defaultdict(list)
     for span in spans_in:
         spans_by_trace[span.trace_id].append(span)
 
-    all_trace_ids = set(trace_meta) | set(spans_by_trace)
-    if not all_trace_ids:
+    ordered_trace_ids = sorted(set(trace_meta) | set(spans_by_trace))
+    if not ordered_trace_ids:
         return 0, 0
 
-    result = await db.execute(
-        select(Trace).where(Trace.project_id == project.id, Trace.trace_id.in_(all_trace_ids))
-    )
-    traces: dict[str, Trace] = {t.trace_id: t for t in result.scalars()}
+    is_pg = _is_postgres(db)
+    attempts = 1 if is_pg else _SQLITE_MAX_RETRIES
+
+    for attempt in range(attempts):
+        try:
+            touched, touched_spans, accepted_spans = await _ingest_once(
+                db, project, ordered_trace_ids, trace_meta, spans_by_trace, is_pg=is_pg
+            )
+            if commit:
+                await db.commit()
+            else:
+                await db.flush()
+            break
+        except (IntegrityError, OperationalError):
+            if is_pg or attempt >= attempts - 1 or not commit:
+                raise
+            await db.rollback()
+            await asyncio.sleep(0.01 * (attempt + 1))
+    else:  # pragma: no cover
+        return 0, 0
+
+    if commit:
+        # Publish only after the transaction lands, so live clients never see
+        # state that later rolled back.
+        for trace, span in touched_spans:
+            _publish_span(project, trace, span)
+        for trace in touched:
+            _publish_trace(project, trace)
+    return len(touched), accepted_spans
+
+
+async def _ingest_once(
+    db: AsyncSession,
+    project: Project,
+    ordered_trace_ids: list[str],
+    trace_meta: dict[str, TraceIn],
+    spans_by_trace: dict[str, list[SpanIn]],
+    *,
+    is_pg: bool,
+) -> tuple[list[Trace], list[tuple[Trace, Span]], int]:
     overrides = await db.execute(select(ModelPrice).where(ModelPrice.project_id == project.id))
     prices = build_price_table(overrides.scalars())
+
+    insert_rows = [
+        _trace_insert_values(
+            project, trace_id, trace_meta.get(trace_id), spans_by_trace.get(trace_id, [])
+        )
+        for trace_id in ordered_trace_ids
+    ]
+    if is_pg:
+        await db.execute(
+            pg_insert(Trace)
+            .values(insert_rows)
+            .on_conflict_do_nothing(index_elements=["project_id", "trace_id"])
+        )
+        result = await db.execute(
+            select(Trace)
+            .where(Trace.project_id == project.id, Trace.trace_id.in_(ordered_trace_ids))
+            .order_by(Trace.trace_id)
+            .with_for_update()
+        )
+        traces: dict[str, Trace] = {t.trace_id: t for t in result.scalars()}
+    else:
+        await db.execute(
+            sqlite_insert(Trace)
+            .values(insert_rows)
+            .on_conflict_do_nothing(index_elements=["project_id", "trace_id"])
+        )
+        result = await db.execute(
+            select(Trace)
+            .where(Trace.project_id == project.id, Trace.trace_id.in_(ordered_trace_ids))
+            .order_by(Trace.trace_id)
+        )
+        traces = {t.trace_id: t for t in result.scalars()}
 
     accepted_spans = 0
     touched: list[Trace] = []
     touched_spans: list[tuple[Trace, Span]] = []
 
-    for trace_id in all_trace_ids:
+    for trace_id in ordered_trace_ids:
         meta = trace_meta.get(trace_id)
         batch = spans_by_trace.get(trace_id, [])
         trace = traces.get(trace_id)
@@ -55,33 +137,64 @@ async def ingest_batch(
         if trace is None:
             trace = _create_trace(project, trace_id, meta, batch)
             db.add(trace)
-            await db.flush()  # assign PK before spans reference it
+            await db.flush()
             traces[trace_id] = trace
         elif meta is not None:
             _apply_trace_meta(trace, meta)
 
-        # One load of the trace's spans serves both the upsert and the aggregates.
-        loaded = await db.execute(select(Span).where(Span.trace_pk == trace.id))
-        spans: dict[str, Span] = {s.span_id: s for s in loaded.scalars()}
         if batch:
-            upserted = _upsert_spans(db, project, trace, batch, spans, prices)
+            batch_span_ids = {s.span_id for s in batch}
+            loaded = await db.execute(
+                select(Span).where(Span.trace_pk == trace.id, Span.span_id.in_(batch_span_ids))
+            )
+            existing_spans: dict[str, Span] = {s.span_id: s for s in loaded.scalars()}
+            upserted = _upsert_spans(db, project, trace, batch, existing_spans, prices)
             accepted_spans += len(upserted)
             touched_spans.extend((trace, s) for s in upserted)
+            await db.flush()
 
-        _recompute_aggregates(
-            trace, list(spans.values()), explicit_status=meta.status if meta else None
+        await _recompute_aggregates_sql(
+            db, trace, explicit_status=meta.status if meta else None
         )
         touched.append(trace)
 
-    await db.commit()
+    return touched, touched_spans, accepted_spans
 
-    # Publish only after the transaction lands, so live clients never see
-    # state that later rolled back.
-    for trace, span in touched_spans:
-        _publish_span(project, trace, span)
-    for trace in touched:
-        _publish_trace(project, trace)
-    return len(touched), accepted_spans
+
+def _trace_insert_values(
+    project: Project, trace_id: str, meta: TraceIn | None, batch: list[SpanIn]
+) -> dict:
+    root = next((s for s in batch if s.parent_span_id is None), None)
+    started = None
+    if meta and meta.started_at:
+        started = meta.started_at
+    elif batch:
+        started = min(s.started_at for s in batch)
+    name = (meta.name if meta else None) or (root.name if root else None)
+    if not name:
+        name = batch[0].name if batch else "trace"
+    return {
+        "id": uuid.uuid4(),
+        "created_at": utcnow(),
+        "project_id": project.id,
+        "trace_id": trace_id,
+        "name": name,
+        "status": "running",
+        "session_id": meta.session_id if meta else None,
+        "meta": meta.metadata if meta else None,
+        "user_id": meta.user_id if meta else None,
+        "tags": meta.tags if meta else None,
+        "environment": meta.environment if meta else None,
+        "release": meta.release if meta else None,
+        "started_at": as_utc(started) or utcnow(),
+        "ended_at": as_utc(meta.ended_at) if meta and meta.ended_at else None,
+        "span_count": 0,
+        "error_count": 0,
+        "llm_call_count": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cost_usd": 0.0,
+    }
 
 
 def _create_trace(
@@ -210,30 +323,59 @@ def _merge_span(span: Span, data: SpanIn, prices: PriceTable) -> None:
         )
 
 
-def _recompute_aggregates(
-    trace: Trace, spans: list[Span], explicit_status: str | None = None
+async def _recompute_aggregates_sql(
+    db: AsyncSession, trace: Trace, explicit_status: str | None = None
 ) -> None:
-    trace.span_count = len(spans)
-    trace.error_count = sum(1 for s in spans if s.status == "error")
-    trace.llm_call_count = sum(1 for s in spans if s.kind == "LLM")
-    trace.input_tokens = sum(
-        (s.input_tokens or 0) + (s.cache_read_tokens or 0) + (s.cache_creation_tokens or 0)
-        for s in spans
-    )
-    trace.output_tokens = sum(s.output_tokens or 0 for s in spans)
-    trace.cost_usd = round(sum(s.cost_usd or 0.0 for s in spans), 8)
+    """Recompute Trace summary aggregates via a single SQL query over spans."""
+    row = (
+        await db.execute(
+            select(
+                func.count(Span.id),
+                func.coalesce(func.sum(case((Span.status == "error", 1), else_=0)), 0),
+                func.coalesce(func.sum(case((Span.kind == "LLM", 1), else_=0)), 0),
+                func.coalesce(
+                    func.sum(
+                        func.coalesce(Span.input_tokens, 0)
+                        + func.coalesce(Span.cache_read_tokens, 0)
+                        + func.coalesce(Span.cache_creation_tokens, 0)
+                    ),
+                    0,
+                ),
+                func.coalesce(func.sum(func.coalesce(Span.output_tokens, 0)), 0),
+                func.coalesce(func.sum(func.coalesce(Span.cost_usd, 0.0)), 0.0),
+                func.min(Span.started_at),
+                func.max(Span.ended_at),
+                func.coalesce(func.sum(case((Span.ended_at.is_(None), 1), else_=0)), 0),
+                func.coalesce(func.sum(case((Span.status == "running", 1), else_=0)), 0),
+            ).where(Span.trace_pk == trace.id)
+        )
+    ).one()
 
-    if spans:
-        trace.started_at = min(as_utc(s.started_at) for s in spans)
-        if all(s.ended_at is not None for s in spans):
-            trace.ended_at = max(as_utc(s.ended_at) for s in spans)
+    span_count = int(row[0] or 0)
+    trace.span_count = span_count
+    trace.error_count = int(row[1] or 0)
+    trace.llm_call_count = int(row[2] or 0)
+    trace.input_tokens = int(row[3] or 0)
+    trace.output_tokens = int(row[4] or 0)
+    trace.cost_usd = round(float(row[5] or 0.0), 8)
+
+    min_started = as_utc(row[6])
+    max_ended = as_utc(row[7])
+    unended_count = int(row[8] or 0)
+    running_count = int(row[9] or 0)
+
+    if span_count > 0:
+        if min_started is not None:
+            trace.started_at = min_started
+        if unended_count == 0 and max_ended is not None:
+            trace.ended_at = max_ended
 
     if explicit_status is not None:
         trace.status = explicit_status
         return
     if trace.error_count > 0:
         trace.status = "error"
-    elif spans and all(s.status != "running" for s in spans) and trace.ended_at is not None:
+    elif span_count > 0 and running_count == 0 and trace.ended_at is not None:
         trace.status = "ok"
     else:
         trace.status = "running"

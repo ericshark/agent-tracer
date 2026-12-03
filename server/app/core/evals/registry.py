@@ -1,5 +1,6 @@
 """Evaluator template catalog and the single entry point for running one."""
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -7,6 +8,7 @@ from typing import Any
 from app.core.evals import builtin, judge, trajectory
 from app.core.evals.base import EvalConfigError, EvalContext, EvalResult
 from app.core.llm import Credentials, LLMConfigError
+from app.core.pricing import PriceTable
 
 
 @dataclass(frozen=True)
@@ -319,7 +321,11 @@ def validate_config(template_key: str, config: dict[str, Any]) -> None:
 
 
 async def run_evaluator(
-    template_key: str, config: dict[str, Any], ctx: EvalContext, creds: Credentials
+    template_key: str,
+    config: dict[str, Any],
+    ctx: EvalContext,
+    creds: Credentials,
+    prices: PriceTable | None = None,
 ) -> EvalResult:
     """Run one evaluator. Configuration and missing-data problems come back as
     `EvalResult.error`; only unexpected provider failures raise."""
@@ -328,10 +334,10 @@ async def run_evaluator(
         return EvalResult(value=None, error=f"Unknown evaluator template: {template_key}")
     try:
         if template.kind == "llm_judge":
-            result = await judge.run_judge(template_key, ctx, config, creds)
+            result = await judge.run_judge(template_key, ctx, config, creds, prices=prices)
         else:
             assert template.run is not None
-            result = template.run(ctx, config)
+            result = await asyncio.to_thread(template.run, ctx, config)
     except (EvalConfigError, LLMConfigError) as exc:
         return EvalResult(value=None, data_type=template.data_type, error=str(exc))
     if result.error is None and result.data_type != "boolean":

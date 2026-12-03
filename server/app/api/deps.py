@@ -1,6 +1,7 @@
+import secrets
 import time
 import uuid
-from collections import defaultdict, deque
+from collections import OrderedDict, deque
 from ipaddress import ip_address
 
 from fastapi import Depends, HTTPException, Path, Request, status
@@ -92,16 +93,40 @@ get_write_project = require_api_key("write")
 
 
 class RateLimiter:
-    """Small in-memory sliding-window limiter for auth and ingestion."""
+    """Bounded in-memory sliding-window limiter for auth, shares, and ingestion."""
 
-    def __init__(self) -> None:
-        self._hits: dict[str, deque[float]] = defaultdict(deque)
+    def __init__(self, max_keys: int = 10_000) -> None:
+        self._max_keys = max(1, max_keys)
+        self._hits: OrderedDict[str, deque[float]] = OrderedDict()
+
+    def _evict_if_needed(self, now: float, window_seconds: int) -> None:
+        if len(self._hits) < self._max_keys:
+            return
+        # First pass: drop keys whose most recent hit has expired.
+        expired = [
+            k for k, hits in self._hits.items() if not hits or now - hits[-1] > window_seconds
+        ]
+        for k in expired:
+            del self._hits[k]
+        # Second pass: evict oldest keys until below capacity.
+        while len(self._hits) >= self._max_keys:
+            self._hits.popitem(last=False)
 
     def check(self, key: str, limit: int, window_seconds: int) -> bool:
         now = time.monotonic()
-        hits = self._hits[key]
-        while hits and now - hits[0] > window_seconds:
-            hits.popleft()
+        hits = self._hits.get(key)
+        if hits is not None:
+            while hits and now - hits[0] > window_seconds:
+                hits.popleft()
+            if not hits:
+                del self._hits[key]
+                hits = None
+        if hits is None:
+            self._evict_if_needed(now, window_seconds)
+            hits = deque()
+            self._hits[key] = hits
+        else:
+            self._hits.move_to_end(key)
         if len(hits) >= limit:
             return False
         hits.append(now)
@@ -113,19 +138,38 @@ class RateLimiter:
 
 auth_rate_limiter = RateLimiter()
 ingest_rate_limiter = RateLimiter()
+share_rate_limiter = RateLimiter()
 
 
-async def enforce_auth_rate_limit(request: Request) -> None:
+def _client_ip(request: Request) -> str:
     settings = get_settings()
     client_ip = request.client.host if request.client else "unknown"
-    # Configure this only behind an ingress that overwrites the named header.
-    if settings.auth_client_ip_header:
+    if settings.auth_trusted_proxy_secret:
+        proxy_secret = request.headers.get("x-proxy-secret")
+        if proxy_secret and secrets.compare_digest(
+            proxy_secret, settings.auth_trusted_proxy_secret
+        ):
+            forwarded = request.headers.get("x-forwarded-for", "")
+            leftmost = forwarded.split(",")[0].strip()
+            if leftmost:
+                try:
+                    client_ip = str(ip_address(leftmost))
+                except ValueError:
+                    pass
+    elif settings.auth_client_ip_header:
+        # Configure this only behind an ingress that overwrites the named header.
         forwarded = request.headers.get(settings.auth_client_ip_header)
         if forwarded:
             try:
                 client_ip = str(ip_address(forwarded))
             except ValueError:
                 pass
+    return client_ip
+
+
+async def enforce_auth_rate_limit(request: Request) -> None:
+    settings = get_settings()
+    client_ip = _client_ip(request)
     ok = auth_rate_limiter.check(
         f"auth:{client_ip}",
         settings.auth_rate_limit_attempts,
@@ -134,4 +178,18 @@ async def enforce_auth_rate_limit(request: Request) -> None:
     if not ok:
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS, "Too many attempts, please retry later"
+        )
+
+
+async def enforce_share_rate_limit(request: Request) -> None:
+    settings = get_settings()
+    client_ip = _client_ip(request)
+    ok = share_rate_limiter.check(
+        f"share:{client_ip}",
+        settings.share_rate_limit_requests,
+        settings.share_rate_limit_window_seconds,
+    )
+    if not ok:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS, "Too many requests, please retry later"
         )

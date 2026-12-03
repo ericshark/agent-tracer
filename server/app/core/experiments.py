@@ -7,7 +7,6 @@ import logging
 import math
 import random
 import re
-import secrets
 import time
 import uuid
 from datetime import timedelta
@@ -31,13 +30,14 @@ from app.core.llm import (
     load_credentials,
     parse_llm_input,
 )
-from app.core.pricing import estimate_cost
+from app.core.pricing import PriceTable, build_price_table, estimate_cost
 from app.core.scores import upsert_score
 from app.core.timeutil import as_utc
 from app.models import (
     Evaluator,
     Experiment,
     ExperimentItem,
+    ModelPrice,
     Project,
     Span,
     Trace,
@@ -223,12 +223,16 @@ async def _record_run(
     experiment: Experiment,
     item: ExperimentItem,
     run: dict[str, Any],
+    prices: PriceTable | None = None,
 ) -> None:
-    """Store the result on the item and as an ordinary trace, so an experiment
-    run can be opened in the waterfall like any other."""
+    """Store the result on the item and as an ordinary trace atomically so an
+    experiment run can be opened in the waterfall and retried idempotently."""
     model = experiment.target["model"]
     failed = "error" in run
     simulated = run["provider"] == "simulation"
+    if prices is None:
+        overrides = await db.execute(select(ModelPrice).where(ModelPrice.project_id == project.id))
+        prices = build_price_table(overrides.scalars())
     cost = (
         None
         if simulated or failed
@@ -238,9 +242,15 @@ async def _record_run(
             run.get("output_tokens"),
             run.get("cache_read_tokens"),
             run.get("cache_creation_tokens"),
+            prices,
         )
     )
-    trace_id = secrets.token_hex(16)
+    # Deterministic trace/span ids make retries idempotent (upsert, never duplicate).
+    trace_id = (
+        item.trace_id
+        or hashlib.sha256(f"exp:{experiment.id}:{item.id}".encode()).hexdigest()[:32]
+    )
+    span_id = hashlib.sha256(f"exp-span:{experiment.id}:{item.id}".encode()).hexdigest()[:16]
     ended = run["started_at"] + timedelta(milliseconds=run["latency_ms"])
     llm_input: dict[str, Any] = {"messages": run["messages"]}
     if run["system"]:
@@ -263,7 +273,7 @@ async def _record_run(
         [
             SpanIn(
                 trace_id=trace_id,
-                span_id=secrets.token_hex(8),
+                span_id=span_id,
                 name=model,
                 kind="LLM",
                 status="error" if failed else "ok",
@@ -277,10 +287,11 @@ async def _record_run(
                 cache_read_tokens=run.get("cache_read_tokens"),
                 cache_creation_tokens=run.get("cache_creation_tokens"),
                 # Simulated calls are free; don't let the price table bill them.
-                cost_usd=0.0 if simulated else None,
+                cost_usd=0.0 if simulated else cost,
                 error=SpanErrorIn(type="ProviderError", message=run["error"]) if failed else None,
             )
         ],
+        commit=False,
     )
     trace_pk = (
         await db.execute(
@@ -303,15 +314,25 @@ async def evaluate_item(
     item: ExperimentItem,
     evaluators: list[Evaluator],
     creds: Credentials,
+    prices: PriceTable | None = None,
 ) -> None:
     scores = dict(item.scores or {})
     if item.status == "ok" and evaluators:
         ctx = await _context_for_item(db, item)
-        for evaluator in evaluators:
-            try:
-                result = await run_evaluator(evaluator.template, evaluator.config, ctx, creds)
-            except Exception as exc:  # provider failure: keep going, record why
-                result = EvalResult(value=None, error=f"{type(exc).__name__}: {exc}"[:1000])
+        sem = asyncio.Semaphore(4)
+
+        async def _eval_one(evaluator: Evaluator) -> tuple[Evaluator, EvalResult]:
+            async with sem:
+                try:
+                    result = await run_evaluator(
+                        evaluator.template, evaluator.config, ctx, creds, prices=prices
+                    )
+                except Exception as exc:  # provider failure: keep going, record why
+                    result = EvalResult(value=None, error=f"{type(exc).__name__}: {exc}"[:1000])
+                return evaluator, result
+
+        results = await asyncio.gather(*(_eval_one(ev) for ev in evaluators))
+        for evaluator, result in results:
             if result.error is not None:
                 scores[evaluator.name] = {
                     "value": None,
@@ -443,15 +464,19 @@ async def run_experiment(db: AsyncSession, payload: dict[str, Any]) -> None:
 
     Safe to retry: finished items are skipped and scores are upserted.
     """
-    experiment = await db.get(Experiment, uuid.UUID(payload["experiment_id"]))
+    experiment_id = uuid.UUID(payload["experiment_id"])
+    experiment = await db.get(Experiment, experiment_id)
     if experiment is None or experiment.status in ("completed", "failed"):
         return
     project = await db.get(Project, experiment.project_id)
-    assert project is not None
+    if project is None:
+        return
     experiment.status = "running"
     await db.commit()
 
     creds = await load_credentials(db, project.id)
+    overrides = await db.execute(select(ModelPrice).where(ModelPrice.project_id == project.id))
+    prices = build_price_table(overrides.scalars())
     evaluators: list[Evaluator] = []
     if experiment.evaluator_ids:
         ids = [uuid.UUID(str(e)) for e in experiment.evaluator_ids]
@@ -480,9 +505,15 @@ async def run_experiment(db: AsyncSession, payload: dict[str, Any]) -> None:
                 runs = await asyncio.gather(
                     *(_call_target(target, item.input, creds) for item in chunk)
                 )
+                still_exists = await db.scalar(
+                    select(Experiment.id).where(Experiment.id == experiment_id)
+                )
+                if still_exists is None:
+                    logger.info("Experiment %s deleted mid-run; stopping", experiment_id)
+                    return
                 for item, run in zip(chunk, runs, strict=True):
-                    await _record_run(db, project, experiment, item, run)
-                    await evaluate_item(db, item, evaluators, creds)
+                    await _record_run(db, project, experiment, item, run, prices=prices)
+                    await evaluate_item(db, item, evaluators, creds, prices=prices)
                     await db.commit()
                     done += 1
                     _publish(experiment, done, total)
@@ -499,21 +530,29 @@ async def run_experiment(db: AsyncSession, payload: dict[str, Any]) -> None:
                             )
                         )
                     ).scalar_one_or_none()
-                await evaluate_item(db, item, evaluators, creds)
+                await evaluate_item(db, item, evaluators, creds, prices=prices)
                 await db.commit()
                 done += 1
                 _publish(experiment, done, total)
         # Items that needed no work still have to be marked evaluated.
         for item in items:
             if not item.evaluated:
-                await evaluate_item(db, item, evaluators, creds)
+                await evaluate_item(db, item, evaluators, creds, prices=prices)
+        still_exists = await db.scalar(
+            select(Experiment.id).where(Experiment.id == experiment_id)
+        )
+        if still_exists is None:
+            logger.info("Experiment %s deleted mid-run; stopping", experiment_id)
+            return
         experiment.summary = summarize(items)
         experiment.status = "completed"
     except Exception as exc:
-        logger.exception("Experiment %s failed", experiment.id)
+        logger.exception("Experiment %s failed", experiment_id)
         await db.rollback()
-        experiment = await db.get(Experiment, experiment.id)
-        assert experiment is not None
+        experiment = await db.get(Experiment, experiment_id)
+        if experiment is None:
+            logger.info("Experiment %s deleted mid-run; skipping failure update", experiment_id)
+            return
         experiment.status = "failed"
         experiment.error = f"{type(exc).__name__}: {exc}"[:4000]
     experiment.completed_at = utcnow()
@@ -557,9 +596,11 @@ def compare_experiments(
         for exp in experiments
     }
     order: list[str] = []
+    seen: set[str] = set()
     for exp in experiments:
         for key in keyed[exp.id]:
-            if key not in order:
+            if key not in seen:
+                seen.add(key)
                 order.append(key)
 
     rows = []
