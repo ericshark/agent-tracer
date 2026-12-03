@@ -5,6 +5,7 @@ from app.config import get_settings
 OFFICIAL_URLS = {
     "anthropic": "https://api.anthropic.com",
     "openai": "https://api.openai.com",
+    "gemini": "https://generativelanguage.googleapis.com",
 }
 
 
@@ -14,11 +15,12 @@ def provider_url(provider: str, configured_url: str | None) -> str:
     if configured_url is None:
         return official_url
     settings = get_settings()
-    custom_hosts = (
-        settings.anthropic_provider_hosts
-        if provider == "anthropic"
-        else settings.openai_provider_hosts
-    )
+    custom_hosts_map = {
+        "anthropic": settings.anthropic_provider_hosts,
+        "openai": settings.openai_provider_hosts,
+        "gemini": settings.gemini_provider_hosts,
+    }
+    custom_hosts = custom_hosts_map.get(provider, "")
     allowed = {urlsplit(official_url).hostname}
     allowed.update(host.strip().lower() for host in custom_hosts.split(",") if host.strip())
 

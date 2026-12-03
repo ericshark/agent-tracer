@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { ExperimentStatus } from "../components/ExperimentBits";
@@ -9,8 +9,23 @@ import { EmptyState, GhostButton, Modal, PrimaryButton, Spinner, TextInput } fro
 import { api } from "../lib/api";
 import { formatScore, formatTimeAgo } from "../lib/format";
 import { subscribeLive } from "../lib/sse";
+import { canEditRole } from "../lib/types";
 
-function NewExperimentModal({ projectId, onClose }: { projectId: string; onClose: () => void }) {
+interface PrefillExperiment {
+  model?: string;
+  system?: string;
+  prompt?: string;
+}
+
+function NewExperimentModal({
+  projectId,
+  prefill,
+  onClose,
+}: {
+  projectId: string;
+  prefill?: PrefillExperiment | null;
+  onClose: () => void;
+}) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const datasets = useQuery({
@@ -23,9 +38,9 @@ function NewExperimentModal({ projectId, onClose }: { projectId: string; onClose
   });
   const [name, setName] = useState("");
   const [datasetId, setDatasetId] = useState("");
-  const [model, setModel] = useState("claude-opus-5-5");
-  const [system, setSystem] = useState("");
-  const [prompt, setPrompt] = useState("{{input}}");
+  const [model, setModel] = useState(prefill?.model || "claude-opus-5-5");
+  const [system, setSystem] = useState(prefill?.system ?? "");
+  const [prompt, setPrompt] = useState(prefill?.prompt ?? "{{input}}");
   const [picked, setPicked] = useState<string[]>([]);
 
   useEffect(() => {
@@ -151,10 +166,18 @@ function NewExperimentModal({ projectId, onClose }: { projectId: string; onClose
 
 export function ExperimentsPage() {
   const { projectId } = useParams<{ projectId: string }>();
+  const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [creating, setCreating] = useState(false);
+  const prefillState = (location.state as { prefillExperiment?: PrefillExperiment } | null)
+    ?.prefillExperiment;
+  const [creating, setCreating] = useState(Boolean(prefillState));
+  const [prefill, setPrefill] = useState<PrefillExperiment | null>(prefillState ?? null);
   const [selected, setSelected] = useState<string[]>([]);
+
+  const projects = useQuery({ queryKey: ["projects"], queryFn: api.listProjects });
+  const project = projects.data?.find((p) => p.id === projectId);
+  const editable = canEditRole(project?.my_role);
 
   const experiments = useQuery({
     queryKey: ["experiments", projectId],
@@ -189,10 +212,18 @@ export function ExperimentsPage() {
               Compare {selected.length}
             </GhostButton>
           )}
-          <PrimaryButton onClick={() => setCreating(true)} className="!py-1 text-xs">
-            <PlusIcon size={14} />
-            New experiment
-          </PrimaryButton>
+          {editable && (
+            <PrimaryButton
+              onClick={() => {
+                setPrefill(null);
+                setCreating(true);
+              }}
+              className="!py-1 text-xs"
+            >
+              <PlusIcon size={14} />
+              New experiment
+            </PrimaryButton>
+          )}
         </>
       }
     >
@@ -268,7 +299,14 @@ export function ExperimentsPage() {
         </div>
       )}
       {creating && projectId && (
-        <NewExperimentModal projectId={projectId} onClose={() => setCreating(false)} />
+        <NewExperimentModal
+          projectId={projectId}
+          prefill={prefill}
+          onClose={() => {
+            setCreating(false);
+            setPrefill(null);
+          }}
+        />
       )}
     </Layout>
   );

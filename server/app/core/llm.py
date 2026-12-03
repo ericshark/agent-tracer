@@ -17,6 +17,7 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from sqlalchemy import select
@@ -28,7 +29,7 @@ from app.models import ProviderCredential
 
 DEFAULT_MAX_TOKENS = 4096
 REQUEST_TIMEOUT_SECONDS = 120.0
-PROVIDERS = ("simulation", "anthropic", "openai")
+PROVIDERS = ("simulation", "anthropic", "openai", "gemini")
 OPENAI_MAX_ATTEMPTS = 3
 OPENAI_RETRYABLE_STATUSES = {429, 502, 503, 504}
 OPENAI_MAX_RETRY_AFTER_SECONDS = 10.0
@@ -155,7 +156,11 @@ def infer_provider(model: str, creds: Credentials) -> str:
     lowered = model.lower()
     if lowered.startswith("claude") and "anthropic" in creds:
         return "anthropic"
-    if (lowered.startswith(("gpt", "o1", "o3", "o4")) or "/" in lowered) and "openai" in creds:
+    if lowered.startswith("gemini") and "gemini" in creds:
+        return "gemini"
+    if (
+        lowered.startswith(("gpt", "o1", "o3", "o4", "deepseek")) or "/" in lowered
+    ) and "openai" in creds:
         return "openai"
     return "simulation"
 
@@ -177,6 +182,13 @@ async def complete(request: LLMRequest, creds: Credentials) -> LLMResult:
                 "(Settings → Replay credentials)"
             )
         return await _run_openai(creds["openai"], request)
+    if request.provider == "gemini":
+        if "gemini" not in creds:
+            raise LLMConfigError(
+                "No Google Gemini API key configured for this project "
+                "(Settings → Replay credentials)"
+            )
+        return await _run_gemini(creds["gemini"], request)
     raise LLMConfigError(f"Unknown provider: {request.provider}")
 
 
@@ -278,8 +290,14 @@ async def _run_anthropic(cred: tuple[str, str | None], request: LLMRequest) -> L
         body["output_config"] = {
             "format": {"type": "json_schema", "schema": request.json_schema}
         }
-    # Sampling parameters (temperature/top_p/top_k) are rejected by current
-    # Claude models, so they are intentionally not forwarded.
+    # Anthropic rejects simultaneous temperature + top_p; forward temperature cleanly
+    # when top_p is not also specified.
+    if (
+        "temperature" in request.params
+        and request.params["temperature"] is not None
+        and request.params.get("top_p") is None
+    ):
+        body["temperature"] = request.params["temperature"]
 
     async with AsyncAnthropic(
         api_key=api_key,
@@ -368,5 +386,140 @@ async def _run_openai(cred: tuple[str, str | None], request: LLMRequest) -> LLMR
         output=choice.get("message", {"role": "assistant", "content": ""}),
         input_tokens=prompt_tokens,
         output_tokens=usage.get("completion_tokens"),
+        cache_read_tokens=cached or None,
+    )
+
+
+# ---------------------------------------------------------------------- gemini
+
+
+def _sanitize_gemini_schema(schema: Any) -> Any:
+    """Strip JSON Schema keywords unsupported by Gemini's responseSchema."""
+    if isinstance(schema, dict):
+        return {
+            k: _sanitize_gemini_schema(v)
+            for k, v in schema.items()
+            if k not in ("additionalProperties", "$schema", "title")
+        }
+    if isinstance(schema, list):
+        return [_sanitize_gemini_schema(item) for item in schema]
+    return schema
+
+
+def _normalize_gemini_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    declarations: list[dict[str, Any]] = []
+    for tool in tools:
+        if not isinstance(tool, dict):
+            continue
+        if "functionDeclarations" in tool and isinstance(tool["functionDeclarations"], list):
+            declarations.extend(tool["functionDeclarations"])
+        elif tool.get("type") == "function" and isinstance(tool.get("function"), dict):
+            fn = tool["function"]
+            decl: dict[str, Any] = {"name": fn.get("name", "")}
+            if fn.get("description"):
+                decl["description"] = fn["description"]
+            if fn.get("parameters"):
+                decl["parameters"] = _sanitize_gemini_schema(fn["parameters"])
+            declarations.append(decl)
+        elif "name" in tool:
+            decl = {"name": tool["name"]}
+            if tool.get("description"):
+                decl["description"] = tool["description"]
+            params = tool.get("parameters") or tool.get("input_schema")
+            if params:
+                decl["parameters"] = _sanitize_gemini_schema(params)
+            declarations.append(decl)
+    return [{"functionDeclarations": declarations}] if declarations else []
+
+
+async def _run_gemini(cred: tuple[str, str | None], request: LLMRequest) -> LLMResult:
+    api_key, base_url = cred
+    model_path = quote(request.model.strip(), safe="")
+    url = f"{provider_url('gemini', base_url)}/v1beta/models/{model_path}:generateContent"
+
+    contents: list[dict[str, Any]] = []
+    for m in request.messages:
+        role = m.get("role", "user")
+        if role == "system":
+            continue
+        gemini_role = "model" if role == "assistant" else "user"
+        text = _content_text(m.get("content"))
+        contents.append({"role": gemini_role, "parts": [{"text": text}]})
+
+    generation_config: dict[str, Any] = {"maxOutputTokens": request.max_tokens}
+    if "temperature" in request.params and request.params["temperature"] is not None:
+        generation_config["temperature"] = request.params["temperature"]
+    if "top_p" in request.params and request.params["top_p"] is not None:
+        generation_config["topP"] = request.params["top_p"]
+    if request.json_schema is not None:
+        generation_config["responseMimeType"] = "application/json"
+        generation_config["responseSchema"] = _sanitize_gemini_schema(request.json_schema)
+
+    body: dict[str, Any] = {
+        "contents": contents,
+        "generationConfig": generation_config,
+    }
+    if request.system:
+        body["systemInstruction"] = {"parts": [{"text": request.system}]}
+    if request.tools:
+        gemini_tools = _normalize_gemini_tools(request.tools)
+        if gemini_tools:
+            body["tools"] = gemini_tools
+
+    client = get_http_client()
+    headers = {"x-goog-api-key": api_key}
+    response: httpx.Response | None = None
+    for attempt in range(OPENAI_MAX_ATTEMPTS):
+        try:
+            response = await client.post(url, json=body, headers=headers)
+        except httpx.TimeoutException:
+            if attempt >= OPENAI_MAX_ATTEMPTS - 1:
+                raise
+            await asyncio.sleep(_retry_delay(attempt, None))
+            continue
+        if (
+            response.status_code in OPENAI_RETRYABLE_STATUSES
+            and attempt < OPENAI_MAX_ATTEMPTS - 1
+        ):
+            await asyncio.sleep(_retry_delay(attempt, response.headers.get("retry-after")))
+            continue
+        response.raise_for_status()
+        break
+    assert response is not None
+    data = response.json()
+
+    candidate = (data.get("candidates") or [{}])[0]
+    parts = (candidate.get("content") or {}).get("parts") or []
+    text_parts: list[str] = []
+    tool_calls: list[dict[str, Any]] = []
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        if isinstance(part.get("text"), str):
+            text_parts.append(part["text"])
+        if isinstance(part.get("functionCall"), dict):
+            fc = part["functionCall"]
+            tool_calls.append({"name": fc.get("name", ""), "input": fc.get("args") or {}})
+
+    output: dict[str, Any] = {
+        "role": "assistant",
+        "content": "".join(text_parts),
+    }
+    if candidate.get("finishReason"):
+        output["stop_reason"] = candidate["finishReason"]
+    if tool_calls:
+        output["tool_calls"] = tool_calls
+
+    usage = data.get("usageMetadata") or {}
+    prompt_tokens = usage.get("promptTokenCount")
+    cached = usage.get("cachedContentTokenCount")
+    if prompt_tokens is not None and cached:
+        prompt_tokens = max(0, int(prompt_tokens) - int(cached))
+    output_tokens = usage.get("candidatesTokenCount")
+
+    return LLMResult(
+        output=output,
+        input_tokens=prompt_tokens,
+        output_tokens=output_tokens,
         cache_read_tokens=cached or None,
     )

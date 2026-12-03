@@ -33,10 +33,20 @@ const ExperimentComparePage = lazy(() =>
 );
 const LandingPage = lazy(() => import("./pages/Landing").then((m) => ({ default: m.LandingPage })));
 const LoginPage = lazy(() => import("./pages/Login").then((m) => ({ default: m.LoginPage })));
+const PlaygroundPage = lazy(() =>
+  import("./pages/Playground").then((m) => ({ default: m.PlaygroundPage })),
+);
 const ProjectOverviewPage = lazy(() => import("./pages/ProjectOverview").then((m) => ({ default: m.ProjectOverviewPage })));
 const ProjectsPage = lazy(() => import("./pages/Projects").then((m) => ({ default: m.ProjectsPage })));
+const SessionDetailPage = lazy(() =>
+  import("./pages/SessionDetail").then((m) => ({ default: m.SessionDetailPage })),
+);
+const SessionsPage = lazy(() =>
+  import("./pages/Sessions").then((m) => ({ default: m.SessionsPage })),
+);
 const SettingsPage = lazy(() => import("./pages/Settings").then((m) => ({ default: m.SettingsPage })));
 const SharePage = lazy(() => import("./pages/SharePage").then((m) => ({ default: m.SharePage })));
+const TeamPage = lazy(() => import("./pages/Team").then((m) => ({ default: m.TeamPage })));
 const TraceDetailPage = lazy(() => import("./pages/TraceDetail").then((m) => ({ default: m.TraceDetailPage })));
 
 const queryClient = new QueryClient({
@@ -114,10 +124,50 @@ export default function App() {
               }
             />
             <Route
+              path="/team"
+              element={
+                <RequireAuth>
+                  <TeamPage />
+                </RequireAuth>
+              }
+            />
+            <Route
               path="/projects/:projectId"
               element={
                 <RequireAuth>
                   <ProjectOverviewPage />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/projects/:projectId/sessions"
+              element={
+                <RequireAuth>
+                  <SessionsPage />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/projects/:projectId/sessions/:sessionId"
+              element={
+                <RequireAuth>
+                  <SessionDetailPage />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/projects/:projectId/playground"
+              element={
+                <RequireAuth>
+                  <PlaygroundPage />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/projects/:projectId/team"
+              element={
+                <RequireAuth>
+                  <TeamPage />
                 </RequireAuth>
               }
             />

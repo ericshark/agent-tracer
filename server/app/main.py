@@ -12,6 +12,7 @@ from sqlalchemy import text
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.api import (
+    alerts,
     auth,
     compare,
     datasets,
@@ -19,9 +20,12 @@ from app.api import (
     experiments,
     ingest,
     live,
+    orgs,
     projects,
     replays,
     scores,
+    search,
+    sessions,
     shares,
     traces,
 )
@@ -248,8 +252,11 @@ def create_app() -> FastAPI:
             request_id_var.reset(token)
 
     app.include_router(auth.router)
+    app.include_router(orgs.router)
     app.include_router(projects.router)
     app.include_router(traces.router)
+    app.include_router(sessions.router)
+    app.include_router(search.router)
     app.include_router(ingest.router)
     app.include_router(live.router)
     app.include_router(replays.router)
@@ -259,6 +266,7 @@ def create_app() -> FastAPI:
     app.include_router(datasets.router)
     app.include_router(evaluators.router)
     app.include_router(experiments.router)
+    app.include_router(alerts.router)
 
     @app.get("/healthz", tags=["health"])
     async def healthz() -> dict:

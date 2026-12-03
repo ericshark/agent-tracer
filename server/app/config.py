@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     trace_retention_enabled_at: AwareDatetime | None = None
     openai_provider_hosts: str = ""
     anthropic_provider_hosts: str = ""
+    gemini_provider_hosts: str = ""
 
     database_url: str = "postgresql+asyncpg://tracer:tracer@localhost:5432/agent_tracer"
     # Secret used to derive the credential-encryption key.

@@ -89,6 +89,9 @@ root `.env`. Exported environment variables override file values.
 | `LOG_LEVEL`    | `INFO`                                                           | Backend log verbosity.                                         |
 | `DEFAULT_JUDGE_MODEL` | `claude-opus-5-5`                                         | Model used by LLM-judge evaluators unless overridden.          |
 | `WORKER_MODE`  | `inline`                                                         | `inline` runs background jobs in the API process; `external` expects `python -m app.worker`; `off` disables them. |
+| `OPENAI_PROVIDER_HOSTS` | `""`                                                    | Optional comma-separated custom HTTPS hosts allowed for OpenAI-compatible provider URLs. |
+| `ANTHROPIC_PROVIDER_HOSTS` | `""`                                                 | Optional comma-separated custom HTTPS hosts allowed for Anthropic provider URLs. |
+| `GEMINI_PROVIDER_HOSTS` | `""`                                                    | Optional comma-separated custom HTTPS hosts allowed for Google Gemini provider URLs. |
 
 For PostgreSQL, create the database with `createdb agent_tracer` using your local
 PostgreSQL tools and credentials. Replace the SQLite URL in `server/.env` with
@@ -282,6 +285,47 @@ Quality card; see them with `?environment=experiment`.
 **API key scopes:** keys carry `ingest`, `read` and `write` scopes (all three by
 default). Create an ingest-only key for production services by passing
 `"scopes": ["ingest"]` when creating the key.
+
+### Platform capabilities (Sessions, Gemini/Playground, Online Evals & Alerts, FTS, RBAC)
+
+- **Multi-turn Sessions & User Analytics:** pass `session_id` and `user_id` on
+  traces to view conversation threads under **Sessions** (`/api/projects/{id}/sessions`,
+  `/api/projects/{id}/sessions/{session_id}`) and per-user volume, error rate,
+  token totals, and spend under the **Users** tab (`/api/projects/{id}/users`).
+- **Google Gemini, Multi-Model Replay & Prompt Playground:** configure an
+  Anthropic, OpenAI-compatible, or Google Gemini key under *Settings → Model
+  provider credentials* (Gemini uses direct REST calls to
+  `v1beta/models/{model}:generateContent` with `x-goog-api-key`, structured JSON
+  schema support, tool call extraction, and cached token accounting; built-in
+  pricing includes Gemini 2.5, GPT-5, GPT-4.1-nano, o4-mini, and DeepSeek).
+  Use **Side-by-side compare** in the span Replay panel or the standalone
+  **Playground** (`/projects/{id}/playground`, `POST /api/projects/{id}/playground/run`)
+  to run a prompt with `{{variable}}` substitution across 1–3 models concurrently
+  and promote winning prompts directly into **Experiments**.
+- **Online Evaluators & Real-Time Webhook Alerts:** attach auto-run rules
+  (`/api/projects/{id}/online-eval-rules`) to any evaluator to score completed
+  live traces using deterministic SHA-256 hash sampling on `trace_id` with
+  optional trace-name, environment, and status filters. Configure threshold
+  alerts under *Settings → Real-time webhook alerts* (`error_rate`,
+  `p95_latency_ms`, `cost_usd`, or `score_mean`). The background worker evaluates
+  enabled rules every 60s with per-rule cooldowns and delivers HTTPS-only,
+  SSRF-validated webhooks (rejecting private, loopback, link-local, multicast,
+  and reserved IPv4/IPv6 destinations) with optional HMAC-SHA256
+  `X-Agent-Tracer-Signature` headers.
+- **Full-Text Span Search & Saved Views:** switch the TopBar search box to
+  **Spans** (`/api/projects/{id}/search`) to search span names, models, errors,
+  and inputs/outputs (`tsvector` + GIN index with `websearch_to_tsquery` and
+  `ts_headline` on PostgreSQL; escaped `ILIKE` fallback on SQLite) and jump
+  directly to `/projects/{id}/traces/{trace_pk}?span={span_id}`. Save frequent
+  overview filter combinations as named pills via `/api/projects/{id}/views`.
+- **Team Workspaces, RBAC & Audit Trail:** every user gets a personal workspace
+  on registration and can create additional workspaces, invite teammates via
+  one-time expiring links (`/api/orgs/{id}/invites`, `/api/invites/accept`), and
+  assign roles: `viewer` (read-only), `member` (annotations, datasets, replay,
+  playground, evaluators, experiments, shares, saved views), and `admin`/`owner`
+  (API keys, credentials, model prices, score configs, alerts, online eval rules,
+  project settings/delete, team & invites). Security-sensitive actions are
+  recorded in the immutable workspace **Audit Log** (`/api/orgs/{id}/audit-logs`).
 
 ### Sending a sample trace without the SDK
 

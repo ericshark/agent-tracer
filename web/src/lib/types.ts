@@ -1,3 +1,5 @@
+export type OrgRole = "owner" | "admin" | "member" | "viewer";
+
 export interface User {
   id: string;
   email: string;
@@ -7,9 +9,11 @@ export interface User {
 
 export interface Project {
   id: string;
+  organization_id: string;
   name: string;
   description: string | null;
   created_at: string;
+  my_role?: OrgRole | null;
 }
 
 export type ApiKeyScope = "ingest" | "read" | "write";
@@ -29,7 +33,7 @@ export interface ApiKeyCreated extends ApiKey {
 }
 
 export interface Credential {
-  provider: "anthropic" | "openai";
+  provider: "anthropic" | "openai" | "gemini";
   masked_key: string;
   base_url: string | null;
   updated_at: string;
@@ -418,3 +422,231 @@ export type LiveEvent =
   | { type: "experiment.updated"; experiment_id: string; status: string }
   | { type: "trace.updated"; trace: TraceSummary }
   | { type: "span.upserted"; trace_pk: string; trace_id: string; span: Span };
+
+export interface SessionSummary {
+  session_id: string;
+  trace_count: number;
+  error_count: number;
+  first_started_at: string;
+  last_started_at: string;
+  total_duration_ms: number;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  total_cost_usd: number;
+  user_id: string | null;
+  latest_trace_name: string;
+}
+
+export interface SessionList {
+  items: SessionSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface SessionTurn extends TraceSummary {
+  root_span_id: string | null;
+  root_input: unknown;
+  root_output: unknown;
+}
+
+export interface SessionDetail {
+  session_id: string;
+  trace_count: number;
+  error_count: number;
+  first_started_at: string;
+  last_started_at: string;
+  total_duration_ms: number;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  total_cost_usd: number;
+  user_id: string | null;
+  traces: SessionTurn[];
+}
+
+export interface UserAnalyticsItem {
+  user_id: string;
+  trace_count: number;
+  session_count: number;
+  error_count: number;
+  error_rate: number;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  total_tokens: number;
+  total_cost_usd: number;
+  first_seen_at: string;
+  last_seen_at: string;
+}
+
+export interface UserAnalyticsList {
+  items: UserAnalyticsItem[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export type ProviderName = "simulation" | "anthropic" | "openai" | "gemini";
+
+export interface PlaygroundModelTarget {
+  model: string;
+  provider?: ProviderName | null;
+  params?: Record<string, unknown>;
+}
+
+export interface PlaygroundModelResult {
+  model: string;
+  provider: string;
+  status: "ok" | "error";
+  output: {
+    role?: string;
+    content?: string;
+    simulated?: boolean;
+    stop_reason?: string;
+    tool_calls?: Array<{ id?: string; name: string; input?: unknown }>;
+  } | null;
+  error_message: string | null;
+  latency_ms: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cache_read_tokens: number | null;
+  cost_usd: number | null;
+}
+
+export interface PlaygroundRunResponse {
+  results: PlaygroundModelResult[];
+}
+
+export interface OnlineEvalRule {
+  id: string;
+  project_id: string;
+  evaluator_id: string;
+  enabled: boolean;
+  sample_rate: number;
+  filter_name: string | null;
+  filter_environment: string | null;
+  filter_status: "ok" | "error" | null;
+  created_at: string;
+}
+
+export type AlertMetric = "error_rate" | "p95_latency_ms" | "cost_usd" | "score_mean";
+export type AlertComparator = "gt" | "lt";
+
+export interface AlertRule {
+  id: string;
+  project_id: string;
+  name: string;
+  enabled: boolean;
+  metric: AlertMetric;
+  score_name: string | null;
+  comparator: AlertComparator;
+  threshold: number;
+  window_minutes: number;
+  cooldown_minutes: number;
+  webhook_url: string;
+  has_secret: boolean;
+  last_triggered_at: string | null;
+  created_at: string;
+}
+
+export interface AlertEvent {
+  id: string;
+  alert_rule_id: string;
+  alert_rule_name: string | null;
+  project_id: string;
+  triggered_at: string;
+  metric_value: number;
+  threshold: number;
+  status: "sent" | "failed";
+  error: string | null;
+}
+
+export interface SpanSearchHit {
+  span_pk: string;
+  span_id: string;
+  trace_pk: string;
+  trace_id: string;
+  trace_name: string;
+  name: string;
+  kind: SpanKind;
+  status: TraceStatus;
+  model: string | null;
+  started_at: string;
+  duration_ms: number | null;
+  snippet: string;
+}
+
+export interface SpanSearchResponse {
+  query: string;
+  items: SpanSearchHit[];
+  total: number;
+}
+
+export interface SavedView {
+  id: string;
+  project_id: string;
+  created_by: string | null;
+  name: string;
+  filters: Record<string, string>;
+  created_at: string;
+}
+
+export interface Organization {
+  id: string;
+  name: string;
+  slug: string;
+  created_at: string;
+  my_role: OrgRole | null;
+  member_count: number;
+}
+
+export interface OrgMember {
+  user_id: string;
+  email: string;
+  name: string;
+  role: OrgRole;
+  created_at: string;
+}
+
+export interface OrgInvite {
+  id: string;
+  organization_id: string;
+  email: string;
+  role: OrgRole;
+  invited_by: string | null;
+  expires_at: string;
+  accepted_at: string | null;
+  created_at: string;
+}
+
+export interface OrgInviteCreated extends OrgInvite {
+  token: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  organization_id: string;
+  project_id: string | null;
+  actor_id: string | null;
+  actor_email: string | null;
+  actor_name: string | null;
+  action: string;
+  resource_type: string;
+  resource_id: string | null;
+  metadata: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface AuditLogList {
+  items: AuditLogEntry[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export function canEditRole(role?: OrgRole | null): boolean {
+  return !role || role === "member" || role === "admin" || role === "owner";
+}
+
+export function canAdminRole(role?: OrgRole | null): boolean {
+  return !role || role === "admin" || role === "owner";
+}

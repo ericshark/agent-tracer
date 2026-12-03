@@ -5,7 +5,10 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user, get_owned_project
+from app.api.access import get_org_membership, require_org_access, require_project_role
+from app.api.auth import ensure_personal_org
+from app.api.deps import get_current_user
+from app.core.audit import record_audit
 from app.core.provider_urls import provider_url
 from app.core.security import (
     decrypt_secret,
@@ -14,7 +17,16 @@ from app.core.security import (
     mask_secret,
 )
 from app.db import get_db
-from app.models import API_KEY_SCOPES, ApiKey, ModelPrice, Project, ProviderCredential, User, utcnow
+from app.models import (
+    API_KEY_SCOPES,
+    ApiKey,
+    ModelPrice,
+    OrganizationMember,
+    Project,
+    ProviderCredential,
+    User,
+    utcnow,
+)
 from app.schemas.projects import (
     ApiKeyCreate,
     ApiKeyCreatedOut,
@@ -31,14 +43,28 @@ from app.schemas.projects import (
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
 
+def _project_out(project: Project, role: str | None) -> ProjectOut:
+    out = ProjectOut.model_validate(project)
+    out.my_role = role
+    return out
+
+
 @router.get("", response_model=list[ProjectOut])
 async def list_projects(
     user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ) -> list[ProjectOut]:
-    result = await db.execute(
-        select(Project).where(Project.owner_id == user.id).order_by(Project.created_at)
-    )
-    return [ProjectOut.model_validate(p) for p in result.scalars()]
+    rows = (
+        await db.execute(
+            select(Project, OrganizationMember.role)
+            .join(
+                OrganizationMember,
+                (OrganizationMember.organization_id == Project.organization_id)
+                & (OrganizationMember.user_id == user.id),
+            )
+            .order_by(Project.created_at)
+        )
+    ).all()
+    return [_project_out(p, role) for p, role in rows]
 
 
 @router.post("", response_model=ProjectOut, status_code=status.HTTP_201_CREATED)
@@ -47,22 +73,45 @@ async def create_project(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> ProjectOut:
-    project = Project(owner_id=user.id, name=payload.name, description=payload.description)
+    if payload.organization_id is not None:
+        org, membership = await require_org_access(
+            db, user, payload.organization_id, min_role="admin"
+        )
+        org_id = org.id
+        role = membership.role
+    else:
+        org = await ensure_personal_org(db, user)
+        org_id = org.id
+        membership = await get_org_membership(db, user, org_id)
+        role = membership.role if membership else "owner"
+
+    project = Project(
+        owner_id=user.id,
+        organization_id=org_id,
+        name=payload.name,
+        description=payload.description,
+    )
     db.add(project)
     await db.commit()
     await db.refresh(project)
-    return ProjectOut.model_validate(project)
+    return _project_out(project, role)
 
 
 @router.get("/{project_id}", response_model=ProjectOut)
-async def get_project(project: Project = Depends(get_owned_project)) -> ProjectOut:
-    return ProjectOut.model_validate(project)
+async def get_project(
+    project: Project = Depends(require_project_role("viewer")),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> ProjectOut:
+    membership = await get_org_membership(db, user, project.organization_id)
+    return _project_out(project, membership.role if membership else None)
 
 
 @router.patch("/{project_id}", response_model=ProjectOut)
 async def update_project(
     payload: ProjectUpdate,
-    project: Project = Depends(get_owned_project),
+    project: Project = Depends(require_project_role("admin")),
+    user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> ProjectOut:
     if payload.name is not None:
@@ -71,13 +120,25 @@ async def update_project(
         project.description = payload.description
     await db.commit()
     await db.refresh(project)
-    return ProjectOut.model_validate(project)
+    membership = await get_org_membership(db, user, project.organization_id)
+    return _project_out(project, membership.role if membership else None)
 
 
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_project(
-    project: Project = Depends(get_owned_project), db: AsyncSession = Depends(get_db)
+    project: Project = Depends(require_project_role("admin")),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> None:
+    record_audit(
+        db,
+        organization_id=project.organization_id,
+        actor_id=user.id,
+        action="project.deleted",
+        resource_type="project",
+        resource_id=project.id,
+        metadata={"name": project.name},
+    )
     await db.delete(project)
     await db.commit()
 
@@ -87,7 +148,8 @@ async def delete_project(
 
 @router.get("/{project_id}/api-keys", response_model=list[ApiKeyOut])
 async def list_api_keys(
-    project: Project = Depends(get_owned_project), db: AsyncSession = Depends(get_db)
+    project: Project = Depends(require_project_role("viewer")),
+    db: AsyncSession = Depends(get_db),
 ) -> list[ApiKeyOut]:
     result = await db.execute(
         select(ApiKey).where(ApiKey.project_id == project.id).order_by(ApiKey.created_at)
@@ -102,18 +164,31 @@ async def list_api_keys(
 )
 async def create_api_key(
     payload: ApiKeyCreate,
-    project: Project = Depends(get_owned_project),
+    project: Project = Depends(require_project_role("admin")),
+    user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> ApiKeyCreatedOut:
     plaintext, key_hash, prefix = generate_api_key()
+    scopes = sorted(set(payload.scopes)) if payload.scopes else list(API_KEY_SCOPES)
     api_key = ApiKey(
         project_id=project.id,
         name=payload.name,
         key_hash=key_hash,
         key_prefix=prefix,
-        scopes=sorted(set(payload.scopes)) if payload.scopes else list(API_KEY_SCOPES),
+        scopes=scopes,
     )
     db.add(api_key)
+    await db.flush()
+    record_audit(
+        db,
+        organization_id=project.organization_id,
+        project_id=project.id,
+        actor_id=user.id,
+        action="api_key.created",
+        resource_type="api_key",
+        resource_id=api_key.id,
+        metadata={"name": api_key.name, "key_prefix": prefix, "scopes": scopes},
+    )
     await db.commit()
     await db.refresh(api_key)
     out = ApiKeyOut.model_validate(api_key)
@@ -123,7 +198,8 @@ async def create_api_key(
 @router.delete("/{project_id}/api-keys/{key_id}", response_model=ApiKeyOut)
 async def revoke_api_key(
     key_id: uuid.UUID,
-    project: Project = Depends(get_owned_project),
+    project: Project = Depends(require_project_role("admin")),
+    user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> ApiKeyOut:
     api_key = await db.get(ApiKey, key_id)
@@ -131,6 +207,16 @@ async def revoke_api_key(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "API key not found")
     if api_key.revoked_at is None:
         api_key.revoked_at = utcnow()
+        record_audit(
+            db,
+            organization_id=project.organization_id,
+            project_id=project.id,
+            actor_id=user.id,
+            action="api_key.revoked",
+            resource_type="api_key",
+            resource_id=api_key.id,
+            metadata={"name": api_key.name, "key_prefix": api_key.key_prefix},
+        )
         await db.commit()
         await db.refresh(api_key)
     return ApiKeyOut.model_validate(api_key)
@@ -141,7 +227,8 @@ async def revoke_api_key(
 
 @router.get("/{project_id}/credentials", response_model=list[CredentialOut])
 async def list_credentials(
-    project: Project = Depends(get_owned_project), db: AsyncSession = Depends(get_db)
+    project: Project = Depends(require_project_role("viewer")),
+    db: AsyncSession = Depends(get_db),
 ) -> list[CredentialOut]:
     result = await db.execute(
         select(ProviderCredential).where(ProviderCredential.project_id == project.id)
@@ -163,7 +250,8 @@ async def list_credentials(
 @router.put("/{project_id}/credentials", response_model=CredentialOut)
 async def put_credential(
     payload: CredentialPut,
-    project: Project = Depends(get_owned_project),
+    project: Project = Depends(require_project_role("admin")),
+    user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> CredentialOut:
     try:
@@ -183,6 +271,16 @@ async def put_credential(
             db.add(cred)
         cred.encrypted_key = encrypt_secret(payload.api_key)
         cred.base_url = payload.base_url
+        record_audit(
+            db,
+            organization_id=project.organization_id,
+            project_id=project.id,
+            actor_id=user.id,
+            action="credential.upserted",
+            resource_type="provider_credential",
+            resource_id=payload.provider,
+            metadata={"provider": payload.provider, "base_url": payload.base_url},
+        )
         try:
             await db.commit()
             await db.refresh(cred)
@@ -202,7 +300,8 @@ async def put_credential(
 @router.delete("/{project_id}/credentials/{provider}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_credential(
     provider: str,
-    project: Project = Depends(get_owned_project),
+    project: Project = Depends(require_project_role("admin")),
+    user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> None:
     result = await db.execute(
@@ -214,6 +313,16 @@ async def delete_credential(
     cred = result.scalar_one_or_none()
     if cred is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Credential not found")
+    record_audit(
+        db,
+        organization_id=project.organization_id,
+        project_id=project.id,
+        actor_id=user.id,
+        action="credential.deleted",
+        resource_type="provider_credential",
+        resource_id=provider,
+        metadata={"provider": provider},
+    )
     await db.delete(cred)
     await db.commit()
 
@@ -223,7 +332,8 @@ async def delete_credential(
 
 @router.get("/{project_id}/model-prices", response_model=list[ModelPriceOut])
 async def list_model_prices(
-    project: Project = Depends(get_owned_project), db: AsyncSession = Depends(get_db)
+    project: Project = Depends(require_project_role("viewer")),
+    db: AsyncSession = Depends(get_db),
 ) -> list[ModelPriceOut]:
     result = await db.execute(
         select(ModelPrice)
@@ -236,7 +346,7 @@ async def list_model_prices(
 @router.put("/{project_id}/model-prices", response_model=ModelPriceOut)
 async def put_model_price(
     payload: ModelPricePut,
-    project: Project = Depends(get_owned_project),
+    project: Project = Depends(require_project_role("admin")),
     db: AsyncSession = Depends(get_db),
 ) -> ModelPriceOut:
     """Create or replace the price for a model-name prefix. Applies to spans
@@ -270,7 +380,7 @@ async def put_model_price(
 @router.delete("/{project_id}/model-prices/{price_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_model_price(
     price_id: uuid.UUID,
-    project: Project = Depends(get_owned_project),
+    project: Project = Depends(require_project_role("admin")),
     db: AsyncSession = Depends(get_db),
 ) -> None:
     price = await db.get(ModelPrice, price_id)

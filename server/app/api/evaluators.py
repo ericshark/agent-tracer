@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.access import can_access, load_trace
+from app.api.access import ROLE_RANK, load_trace, require_project_role
 from app.api.deps import get_current_user, get_owned_project
 from app.core.evals.base import EvalConfigError
 from app.core.evals.registry import TEMPLATES, run_evaluator, validate_config
@@ -15,7 +15,7 @@ from app.core.llm import load_credentials
 from app.core.pricing import build_price_table
 from app.core.scores import publish_score, upsert_score
 from app.db import get_db
-from app.models import Evaluator, ModelPrice, Project, Span, Trace, User
+from app.models import Evaluator, ModelPrice, OrganizationMember, Project, Span, Trace, User
 from app.schemas.experiments import (
     DryRun,
     EvalResultOut,
@@ -48,15 +48,28 @@ def _check(template: str, config: dict) -> None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
 
 
-async def _load(db: AsyncSession, user: User, evaluator_id: uuid.UUID) -> Evaluator:
-    result = await db.execute(
-        select(Evaluator)
-        .join(Project, Evaluator.project_id == Project.id)
-        .where(Evaluator.id == evaluator_id, can_access(user))
-    )
-    evaluator = result.scalar_one_or_none()
-    if evaluator is None:
+async def _load(
+    db: AsyncSession, user: User, evaluator_id: uuid.UUID, *, min_role: str = "member"
+) -> Evaluator:
+    row = (
+        await db.execute(
+            select(Evaluator, OrganizationMember.role)
+            .join(Project, Evaluator.project_id == Project.id)
+            .join(
+                OrganizationMember,
+                (OrganizationMember.organization_id == Project.organization_id)
+                & (OrganizationMember.user_id == user.id),
+            )
+            .where(Evaluator.id == evaluator_id)
+        )
+    ).first()
+    if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Evaluator not found")
+    evaluator, role = row
+    if ROLE_RANK.get(role, 0) < ROLE_RANK[min_role]:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, f"This action requires the '{min_role}' role or higher"
+        )
     return evaluator
 
 
@@ -84,7 +97,7 @@ async def list_evaluators(
 )
 async def create_evaluator(
     payload: EvaluatorCreate,
-    project: Project = Depends(get_owned_project),
+    project: Project = Depends(require_project_role("member")),
     db: AsyncSession = Depends(get_db),
 ) -> EvaluatorOut:
     _check(payload.template, payload.config)
@@ -146,7 +159,7 @@ def _pick_span(trace: Trace, span_pk: uuid.UUID | None) -> Span | None:
 @router.post("/projects/{project_id}/evaluators/dry-run", response_model=EvalResultOut)
 async def dry_run(
     payload: DryRun,
-    project: Project = Depends(get_owned_project),
+    project: Project = Depends(require_project_role("member")),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> EvalResultOut:
@@ -178,7 +191,7 @@ async def evaluate_trace(
     db: AsyncSession = Depends(get_db),
 ) -> list[EvalResultOut]:
     """Run saved evaluators on a trace (or one of its spans) and store the scores."""
-    trace = await load_trace(db, user, trace_pk)
+    trace = await load_trace(db, user, trace_pk, min_role="member")
     span = _pick_span(trace, payload.span_pk)
     result = await db.execute(
         select(Evaluator).where(

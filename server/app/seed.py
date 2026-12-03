@@ -27,6 +27,8 @@ from app.models import (
     Evaluator,
     Experiment,
     ExperimentItem,
+    Organization,
+    OrganizationMember,
     Project,
     Trace,
     User,
@@ -55,6 +57,7 @@ USER_QUESTIONS = [
 ]
 
 SESSION_IDS = ["sess-aurora", "sess-basil", "sess-cedar", None]
+USER_IDS = ["alice@traveler.io", "bob@traveler.io", "carol@traveler.io", None]
 
 
 def _plan_text(question: str) -> str:
@@ -302,6 +305,7 @@ def _make_trace(
         trace_id=trace_id,
         name="travel-concierge",
         session_id=rng.choice(SESSION_IDS),
+        user_id=rng.choice(USER_IDS),
         metadata={"env": "production", "agent_version": "1.4.2", "region": "eu-central"},
         status="error" if failed else "ok",
     )
@@ -440,6 +444,22 @@ async def seed(trace_count: int = 18) -> None:
             db.add(user)
             await db.flush()
 
+        # Demo organization
+        org = (
+            await db.execute(
+                select(Organization)
+                .join(OrganizationMember, OrganizationMember.organization_id == Organization.id)
+                .where(OrganizationMember.user_id == user.id)
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if org is None:
+            org = Organization(name="Demo Workspace", slug=f"demo-{user.id.hex[:8]}")
+            db.add(org)
+            await db.flush()
+            db.add(OrganizationMember(organization_id=org.id, user_id=user.id, role="owner"))
+            await db.flush()
+
         # Demo project
         project = (
             await db.execute(
@@ -451,6 +471,7 @@ async def seed(trace_count: int = 18) -> None:
         if project is None:
             project = Project(
                 owner_id=user.id,
+                organization_id=org.id,
                 name="Travel Concierge",
                 description="Demo agent that plans trips: flights, hotels, and policies.",
             )

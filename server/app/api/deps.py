@@ -47,10 +47,9 @@ async def get_owned_project(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> Project:
-    project = await db.get(Project, project_id)
-    if project is None or project.owner_id != user.id:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Project not found")
-    return project
+    from app.api.access import ensure_project_role
+
+    return await ensure_project_role(db, user, project_id, "viewer")
 
 
 def require_api_key(scope: str):

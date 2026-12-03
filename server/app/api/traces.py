@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import Integer, and_, case, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.access import get_owned_trace
+from app.api.access import get_member_trace, get_owned_trace
 from app.api.deps import get_owned_project
 from app.core.scores import NOT_EXPERIMENT, trace_score_briefs
 from app.core.timeutil import as_utc
@@ -312,7 +312,7 @@ async def get_trace(
 
 @router.delete("/traces/{trace_pk}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_trace(
-    trace: Trace = Depends(get_owned_trace), db: AsyncSession = Depends(get_db)
+    trace: Trace = Depends(get_member_trace), db: AsyncSession = Depends(get_db)
 ) -> None:
     await db.delete(trace)
     await db.commit()

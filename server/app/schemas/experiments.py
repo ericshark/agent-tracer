@@ -87,7 +87,7 @@ class PromptTarget(BaseModel):
 
     type: Literal["prompt"] = "prompt"
     model: str = Field(min_length=1, max_length=128)
-    provider: Literal["simulation", "anthropic", "openai"] | None = None
+    provider: Literal["simulation", "anthropic", "openai", "gemini"] | None = None
     system: str | None = Field(default=None, max_length=32768)
     messages: list[dict[str, Any]] | None = Field(default=None, max_length=64)
     max_tokens: int = Field(default=4096, ge=1, le=64000)

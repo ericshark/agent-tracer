@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { ShareIcon } from "../components/icons";
@@ -22,15 +22,21 @@ import { api } from "../lib/api";
 import { formatCost, formatDuration, formatTokens } from "../lib/format";
 import { pickDefaultSpan } from "../lib/spanTree";
 import { subscribeLive } from "../lib/sse";
-import type { Span } from "../lib/types";
+import { canEditRole, type Span } from "../lib/types";
 
 export function TraceDetailPage() {
   const { projectId, tracePk } = useParams<{ projectId: string; tracePk: string }>();
+  const [searchParams] = useSearchParams();
+  const requestedSpan = searchParams.get("span");
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [selectedSpanId, setSelectedSpanId] = useState<string | null>(null);
   const [sharing, setSharing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const projects = useQuery({ queryKey: ["projects"], queryFn: api.listProjects });
+  const project = projects.data?.find((p) => p.id === projectId);
+  const editable = canEditRole(project?.my_role);
 
   // Reset selected span when navigating to a different trace.
   useEffect(() => {
@@ -69,11 +75,20 @@ export function TraceDetailPage() {
 
   const spans = useMemo(() => trace.data?.spans ?? [], [trace.data?.spans]);
 
-  // Open on the innermost failure when there is one, else the root span.
+  // Select ?span=<span_id|id> if deep-linked from global span search, else innermost failure / root.
   useEffect(() => {
-    if (!spans.length || selectedSpanId) return;
-    setSelectedSpanId(pickDefaultSpan(spans)?.id ?? null);
-  }, [spans, selectedSpanId]);
+    if (!spans.length) return;
+    if (requestedSpan) {
+      const hit = spans.find((s) => s.span_id === requestedSpan || s.id === requestedSpan);
+      if (hit) {
+        setSelectedSpanId(hit.id);
+        return;
+      }
+    }
+    if (!selectedSpanId) {
+      setSelectedSpanId(pickDefaultSpan(spans)?.id ?? null);
+    }
+  }, [spans, selectedSpanId, requestedSpan]);
 
   const selectedSpan: Span | null =
     spans.find((s) => s.id === selectedSpanId) ?? null;
@@ -107,21 +122,23 @@ export function TraceDetailPage() {
     <Layout
       title="Trace"
       actions={
-        <div className="flex items-center gap-2">
-          <GhostButton onClick={() => setSharing(true)} className="!py-1 text-xs">
-            <ShareIcon size={13} />
-            Share
-          </GhostButton>
-          <GhostButton
-            onClick={() => {
-              remove.reset();
-              setConfirmDelete(true);
-            }}
-            className="!py-1 text-xs hover:!text-critical"
-          >
-            Delete
-          </GhostButton>
-        </div>
+        editable ? (
+          <div className="flex items-center gap-2">
+            <GhostButton onClick={() => setSharing(true)} className="!py-1 text-xs">
+              <ShareIcon size={13} />
+              Share
+            </GhostButton>
+            <GhostButton
+              onClick={() => {
+                remove.reset();
+                setConfirmDelete(true);
+              }}
+              className="!py-1 text-xs hover:!text-critical"
+            >
+              Delete
+            </GhostButton>
+          </div>
+        ) : undefined
       }
     >
       <nav className="mono mb-3 text-[11px] text-ink-muted">
@@ -149,7 +166,19 @@ export function TraceDetailPage() {
               value: `${formatTokens(data.input_tokens)} / ${formatTokens(data.output_tokens)}`,
             },
             { label: "Cost", value: formatCost(data.cost_usd) },
-            { label: "Session", value: data.session_id ?? "—" },
+            {
+              label: "Session",
+              value: data.session_id ? (
+                <Link
+                  to={`/projects/${projectId}/sessions/${encodeURIComponent(data.session_id)}`}
+                  className="text-accent hover:underline"
+                >
+                  {data.session_id}
+                </Link>
+              ) : (
+                "—"
+              ),
+            },
           ]}
         />
       </div>

@@ -62,16 +62,88 @@ class BrowserSession(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
+class Organization(TimestampedUuidMixin, Base):
+    __tablename__ = "organizations"
+
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    slug: Mapped[str] = mapped_column(String(120), unique=True, nullable=False, index=True)
+
+    members: Mapped[list["OrganizationMember"]] = relationship(
+        back_populates="organization", cascade="all, delete-orphan", passive_deletes=True
+    )
+    projects: Mapped[list["Project"]] = relationship(
+        back_populates="organization", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+
+class OrganizationMember(TimestampedUuidMixin, Base):
+    __tablename__ = "organization_members"
+    __table_args__ = (
+        UniqueConstraint("organization_id", "user_id", name="uq_org_member"),
+    )
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # owner | admin | member | viewer
+    role: Mapped[str] = mapped_column(String(16), nullable=False, default="member")
+
+    organization: Mapped[Organization] = relationship(back_populates="members")
+    user: Mapped[User] = relationship()
+
+
+class OrganizationInvite(TimestampedUuidMixin, Base):
+    __tablename__ = "organization_invites"
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    email: Mapped[str] = mapped_column(String(320), nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False, default="member")
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    invited_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AuditLog(TimestampedUuidMixin, Base):
+    __tablename__ = "audit_logs"
+    __table_args__ = (Index("ix_audit_logs_org_created", "organization_id", "created_at"),)
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    project_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="SET NULL"), index=True
+    )
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    action: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    resource_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    resource_id: Mapped[str | None] = mapped_column(String(64))
+    meta: Mapped[dict | None] = mapped_column("metadata", JSONVariant)
+
+
 class Project(TimestampedUuidMixin, Base):
     __tablename__ = "projects"
 
     owner_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
 
     owner: Mapped[User] = relationship(back_populates="projects")
+    organization: Mapped[Organization] = relationship(back_populates="projects")
     api_keys: Mapped[list["ApiKey"]] = relationship(
         back_populates="project", cascade="all, delete-orphan"
     )
@@ -505,3 +577,82 @@ class ExperimentItem(TimestampedUuidMixin, Base):
     evaluated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     experiment: Mapped[Experiment] = relationship(back_populates="items")
+
+
+class OnlineEvalRule(TimestampedUuidMixin, Base):
+    """Automatically runs an evaluator on sampled completed live traces."""
+
+    __tablename__ = "online_eval_rules"
+
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    evaluator_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("evaluators.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    sample_rate: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
+    filter_name: Mapped[str | None] = mapped_column(String(255))
+    filter_environment: Mapped[str | None] = mapped_column(String(64))
+    filter_status: Mapped[str | None] = mapped_column(String(16))
+
+
+class AlertRule(TimestampedUuidMixin, Base):
+    """Threshold alert over project telemetry delivered via HTTPS webhook."""
+
+    __tablename__ = "alert_rules"
+
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # error_rate | p95_latency_ms | cost_usd | score_mean
+    metric: Mapped[str] = mapped_column(String(32), nullable=False)
+    score_name: Mapped[str | None] = mapped_column(String(120))
+    # gt | lt
+    comparator: Mapped[str] = mapped_column(String(8), nullable=False, default="gt")
+    threshold: Mapped[float] = mapped_column(Float, nullable=False)
+    window_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    cooldown_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    webhook_url: Mapped[str] = mapped_column(String(512), nullable=False)
+    webhook_secret_encrypted: Mapped[str | None] = mapped_column(Text)
+    last_triggered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AlertEvent(TimestampedUuidMixin, Base):
+    """Audit record of an alert firing and its webhook delivery outcome."""
+
+    __tablename__ = "alert_events"
+    __table_args__ = (Index("ix_alert_events_project_triggered", "project_id", "triggered_at"),)
+
+    alert_rule_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("alert_rules.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    triggered_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False, index=True
+    )
+    metric_value: Mapped[float] = mapped_column(Float, nullable=False)
+    threshold: Mapped[float] = mapped_column(Float, nullable=False)
+    # sent | failed
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class SavedView(TimestampedUuidMixin, Base):
+    """A named filter preset saved on a project's overview."""
+
+    __tablename__ = "saved_views"
+    __table_args__ = (Index("ix_saved_views_project_created", "project_id", "created_at"),)
+
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    filters: Mapped[dict] = mapped_column(JSONVariant, nullable=False, default=dict)

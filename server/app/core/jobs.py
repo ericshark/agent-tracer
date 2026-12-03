@@ -34,6 +34,7 @@ STALE_LOCK = timedelta(minutes=15)
 PRUNE_AFTER = timedelta(days=14)
 POLL_SECONDS = 5.0
 MAINTENANCE_INTERVAL_SECONDS = 300.0
+ALERT_EVAL_INTERVAL_SECONDS = 60.0
 
 
 def job_handler(kind: str) -> Callable[[Handler], Handler]:
@@ -237,7 +238,24 @@ async def worker_loop(stop: asyncio.Event, concurrency: int = 2) -> None:
             except TimeoutError:
                 pass
 
+    async def alerts_monitor() -> None:
+        from app.core.alerts import evaluate_alert_rules
+
+        while not stop.is_set():
+            try:
+                fired = await evaluate_alert_rules()
+                if fired:
+                    logger.info("Evaluated alert rules: %d triggered", fired)
+            except Exception:
+                logger.exception("Alert rule evaluation pass failed")
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=ALERT_EVAL_INTERVAL_SECONDS)
+            except TimeoutError:
+                pass
+
     try:
-        await asyncio.gather(maintenance(), *(lane() for _ in range(concurrency)))
+        await asyncio.gather(
+            maintenance(), alerts_monitor(), *(lane() for _ in range(concurrency))
+        )
     finally:
         _wakeup = None

@@ -5,12 +5,13 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.access import can_access, load_trace
+from app.api.access import ROLE_RANK, load_trace
 from app.api.deps import enforce_share_rate_limit, get_current_user
+from app.core.audit import record_audit
 from app.core.security import generate_share_token
 from app.core.timeutil import as_utc
 from app.db import get_db
-from app.models import Project, ShareLink, Trace, User, utcnow
+from app.models import OrganizationMember, Project, ShareLink, Trace, User, utcnow
 from app.schemas.share import PublicTraceOut, ShareCreate, ShareLookup, ShareOut
 
 router = APIRouter(prefix="/api", tags=["share"])
@@ -28,7 +29,9 @@ async def create_share(
     db: AsyncSession = Depends(get_db),
 ) -> ShareOut:
     expires_in_hours = (payload or ShareCreate()).expires_in_hours
-    trace = await load_trace(db, user, trace_pk, with_spans=False)
+    trace = await load_trace(db, user, trace_pk, with_spans=False, min_role="member")
+    project = await db.get(Project, trace.project_id)
+    assert project is not None
     share = ShareLink(
         trace_pk=trace.id,
         created_by=user.id,
@@ -36,6 +39,17 @@ async def create_share(
         expires_at=utcnow() + timedelta(hours=expires_in_hours),
     )
     db.add(share)
+    await db.flush()
+    record_audit(
+        db,
+        organization_id=project.organization_id,
+        project_id=project.id,
+        actor_id=user.id,
+        action="share.created",
+        resource_type="share_link",
+        resource_id=share.id,
+        metadata={"trace_pk": str(trace.id), "expires_in_hours": expires_in_hours},
+    )
     await db.commit()
     await db.refresh(share)
     return ShareOut.model_validate(share)
@@ -47,7 +61,7 @@ async def list_shares(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> list[ShareOut]:
-    trace = await load_trace(db, user, trace_pk, with_spans=False)
+    trace = await load_trace(db, user, trace_pk, with_spans=False, min_role="viewer")
     result = await db.execute(
         select(ShareLink).where(ShareLink.trace_pk == trace.id).order_by(ShareLink.created_at)
     )
@@ -60,17 +74,38 @@ async def revoke_share(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> ShareOut:
-    result = await db.execute(
-        select(ShareLink)
-        .join(Trace, ShareLink.trace_pk == Trace.id)
-        .join(Project, Trace.project_id == Project.id)
-        .where(ShareLink.id == share_id, can_access(user))
-    )
-    share = result.scalar_one_or_none()
-    if share is None:
+    row = (
+        await db.execute(
+            select(ShareLink, Project, OrganizationMember.role)
+            .join(Trace, ShareLink.trace_pk == Trace.id)
+            .join(Project, Trace.project_id == Project.id)
+            .join(
+                OrganizationMember,
+                (OrganizationMember.organization_id == Project.organization_id)
+                & (OrganizationMember.user_id == user.id),
+            )
+            .where(ShareLink.id == share_id)
+        )
+    ).first()
+    if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Share link not found")
+    share, project, role = row
+    if ROLE_RANK.get(role, 0) < ROLE_RANK["member"]:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "This action requires the 'member' role or higher"
+        )
     if share.revoked_at is None:
         share.revoked_at = utcnow()
+        record_audit(
+            db,
+            organization_id=project.organization_id,
+            project_id=project.id,
+            actor_id=user.id,
+            action="share.revoked",
+            resource_type="share_link",
+            resource_id=share.id,
+            metadata={"trace_pk": str(share.trace_pk)},
+        )
         await db.commit()
         await db.refresh(share)
     return ShareOut.model_validate(share)

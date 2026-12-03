@@ -17,6 +17,8 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.events import broker, project_channel
+from app.core.jobs import notify
+from app.core.online_evals import enqueue_online_evals_for_traces
 from app.core.pricing import PriceTable, build_price_table, estimate_cost
 from app.core.timeutil import as_utc
 from app.models import ModelPrice, Project, Span, Trace, utcnow
@@ -55,7 +57,7 @@ async def ingest_batch(
 
     for attempt in range(attempts):
         try:
-            touched, touched_spans, accepted_spans = await _ingest_once(
+            touched, touched_spans, accepted_spans, enqueued_evals = await _ingest_once(
                 db, project, ordered_trace_ids, trace_meta, spans_by_trace, is_pg=is_pg
             )
             if commit:
@@ -72,6 +74,8 @@ async def ingest_batch(
         return 0, 0
 
     if commit:
+        if enqueued_evals > 0:
+            notify()
         # Publish only after the transaction lands, so live clients never see
         # state that later rolled back.
         for trace, span in touched_spans:
@@ -89,7 +93,7 @@ async def _ingest_once(
     spans_by_trace: dict[str, list[SpanIn]],
     *,
     is_pg: bool,
-) -> tuple[list[Trace], list[tuple[Trace, Span]], int]:
+) -> tuple[list[Trace], list[tuple[Trace, Span]], int, int]:
     overrides = await db.execute(select(ModelPrice).where(ModelPrice.project_id == project.id))
     prices = build_price_table(overrides.scalars())
 
@@ -128,6 +132,7 @@ async def _ingest_once(
     accepted_spans = 0
     touched: list[Trace] = []
     touched_spans: list[tuple[Trace, Span]] = []
+    newly_completed: list[Trace] = []
 
     for trace_id in ordered_trace_ids:
         meta = trace_meta.get(trace_id)
@@ -135,12 +140,15 @@ async def _ingest_once(
         trace = traces.get(trace_id)
 
         if trace is None:
+            prev_status = None
             trace = _create_trace(project, trace_id, meta, batch)
             db.add(trace)
             await db.flush()
             traces[trace_id] = trace
-        elif meta is not None:
-            _apply_trace_meta(trace, meta)
+        else:
+            prev_status = trace.status
+            if meta is not None:
+                _apply_trace_meta(trace, meta)
 
         if batch:
             batch_span_ids = {s.span_id for s in batch}
@@ -156,9 +164,12 @@ async def _ingest_once(
         await _recompute_aggregates_sql(
             db, trace, explicit_status=meta.status if meta else None
         )
+        if prev_status not in ("ok", "error") and trace.status in ("ok", "error"):
+            newly_completed.append(trace)
         touched.append(trace)
 
-    return touched, touched_spans, accepted_spans
+    enqueued_evals = await enqueue_online_evals_for_traces(db, project.id, newly_completed)
+    return touched, touched_spans, accepted_spans, enqueued_evals
 
 
 def _trace_insert_values(

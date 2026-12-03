@@ -60,6 +60,48 @@ The Render service must install `requirements.lock` with hash verification befor
 installing the app with `--no-deps`. Match the reviewed Render Blueprint build and
 start commands in existing dashboard configuration. Custom provider hosts must
 be trusted by the operator, reviewed for DNS and network egress, and explicitly
-listed in `OPENAI_PROVIDER_HOSTS` or `ANTHROPIC_PROVIDER_HOSTS`. The official
-provider endpoints work with neither setting. Keep `PUBLIC_API_DOCS` unset
-unless interactive documentation is intended to be public.
+listed in `OPENAI_PROVIDER_HOSTS`, `ANTHROPIC_PROVIDER_HOSTS`, or
+`GEMINI_PROVIDER_HOSTS`. The official provider endpoints work with none of these
+settings configured. Keep `PUBLIC_API_DOCS` unset unless interactive documentation
+is intended to be public.
+
+## Phase 4 platform rollout (migrations required before deploy)
+
+Review and apply the three Phase 4 Alembic revisions to production Supabase
+**before** deploying Phase 4 app code to Render and Vercel:
+
+1. `a1b2c3d4e501` (`online_evals_and_alerts`): creates `online_eval_rules`,
+   `alert_rules`, and `alert_events` with PostgreSQL Row Level Security enabled.
+2. `a1b2c3d4e502` (`span_fts_and_saved_views`): creates `saved_views` (with
+   PostgreSQL RLS) and adds the stored generated `search_vector` `tsvector`
+   column plus GIN index `ix_spans_search_vector` on `spans` (indexing `name`,
+   `model`, `error_message`, and bounded `left(input::text, 8192)` /
+   `left(output::text, 8192)`). Adding a stored generated column rewrites the
+   `spans` table on PostgreSQL; run during a low-traffic window on large databases.
+3. `a1b2c3d4e503` (`orgs_rbac_and_audit_log`): creates `organizations`,
+   `organization_members`, `organization_invites`, and `audit_logs` (all with
+   PostgreSQL RLS), adds `projects.organization_id`, backfills a personal
+   `Organization` (`owner` role) for every existing `User` and links all existing
+   `Project` rows to their owner's workspace, then enforces `NOT NULL` + FK
+   constraint on `projects.organization_id`.
+
+Migration command (run from `server/` against the production session-pooler URL
+with `PGSSLROOTCERT` configured):
+
+```bash
+alembic upgrade head
+```
+
+Post-migration verification checklist:
+- Confirm `alembic current` reports `a1b2c3d4e503 (head)`.
+- Confirm every existing user has an `owner` row in `organization_members` and
+  zero rows in `projects` have `organization_id IS NULL`.
+- Confirm RLS is enabled on all new tables (`online_eval_rules`, `alert_rules`,
+  `alert_events`, `saved_views`, `organizations`, `organization_members`,
+  `organization_invites`, `audit_logs`).
+- Optional env var: set `GEMINI_PROVIDER_HOSTS` only if routing Google Gemini
+  calls through an operator-approved custom HTTPS proxy; leave unset to use
+  `https://generativelanguage.googleapis.com`.
+- After deploying Render + Vercel, verify `/readyz`, Sessions/Users, Playground,
+  Global Span Search, Saved Views, Online Eval rules, Alert rules (HTTPS-only,
+  SSRF-validated), and Team/Audit Log.

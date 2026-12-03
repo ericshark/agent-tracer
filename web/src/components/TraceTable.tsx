@@ -73,7 +73,17 @@ export function TraceTable({
                         </Link>
                         <span className="block text-[10.5px] text-ink-muted">
                           {trace.trace_id.slice(0, 8)}
-                          {trace.session_id && ` · ${trace.session_id}`}
+                          {trace.session_id && (
+                            <>
+                              {" · "}
+                              <Link
+                                to={`/projects/${projectId}/sessions/${encodeURIComponent(trace.session_id)}`}
+                                className="hover:text-accent hover:underline"
+                              >
+                                {trace.session_id}
+                              </Link>
+                            </>
+                          )}
                         </span>
                       </div>
                     </div>

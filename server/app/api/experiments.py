@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.access import can_access
+from app.api.access import ROLE_RANK, require_project_role
 from app.api.deps import (
     get_current_user,
     get_owned_project,
@@ -14,7 +14,16 @@ from app.api.deps import (
 from app.core.experiments import JOB_KIND, compare_experiments, item_progress
 from app.core.jobs import enqueue, notify
 from app.db import get_db
-from app.models import Dataset, DatasetItem, Evaluator, Experiment, ExperimentItem, Project, User
+from app.models import (
+    Dataset,
+    DatasetItem,
+    Evaluator,
+    Experiment,
+    ExperimentItem,
+    OrganizationMember,
+    Project,
+    User,
+)
 from app.schemas.experiments import (
     ExperimentCreate,
     ExperimentItemList,
@@ -43,15 +52,28 @@ async def _out(db: AsyncSession, experiment: Experiment) -> ExperimentOut:
     return (await _outs(db, [experiment]))[0]
 
 
-async def _load(db: AsyncSession, user: User, experiment_id: uuid.UUID) -> Experiment:
-    result = await db.execute(
-        select(Experiment)
-        .join(Project, Experiment.project_id == Project.id)
-        .where(Experiment.id == experiment_id, can_access(user))
-    )
-    experiment = result.scalar_one_or_none()
-    if experiment is None:
+async def _load(
+    db: AsyncSession, user: User, experiment_id: uuid.UUID, *, min_role: str = "viewer"
+) -> Experiment:
+    row = (
+        await db.execute(
+            select(Experiment, OrganizationMember.role)
+            .join(Project, Experiment.project_id == Project.id)
+            .join(
+                OrganizationMember,
+                (OrganizationMember.organization_id == Project.organization_id)
+                & (OrganizationMember.user_id == user.id),
+            )
+            .where(Experiment.id == experiment_id)
+        )
+    ).first()
+    if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Experiment not found")
+    experiment, role = row
+    if ROLE_RANK.get(role, 0) < ROLE_RANK[min_role]:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, f"This action requires the '{min_role}' role or higher"
+        )
     return experiment
 
 
@@ -91,7 +113,7 @@ async def list_experiments(
 )
 async def create_experiment(
     payload: ExperimentCreate,
-    project: Project = Depends(get_owned_project),
+    project: Project = Depends(require_project_role("member")),
     db: AsyncSession = Depends(get_db),
 ) -> ExperimentOut:
     """Run a model/prompt over every test case in a dataset, in the background."""
@@ -227,7 +249,7 @@ async def delete_experiment(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> None:
-    experiment = await _load(db, user, experiment_id)
+    experiment = await _load(db, user, experiment_id, min_role="member")
     await db.delete(experiment)
     await db.commit()
 

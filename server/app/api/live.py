@@ -8,12 +8,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 
-from app.api.deps import SESSION_COOKIE, get_owned_project
+from app.api.deps import SESSION_COOKIE, get_current_user, get_owned_project
 from app.config import get_settings
 from app.core.events import broker, project_channel
 from app.core.security import hash_api_key
 from app.db import get_session_factory
-from app.models import BrowserSession, Project, utcnow
+from app.models import BrowserSession, OrganizationMember, Project, User, utcnow
 
 router = APIRouter(prefix="/api", tags=["live"])
 
@@ -61,6 +61,7 @@ def _prune_session_cache(now: float) -> None:
 async def stream_project_events(
     request: Request,
     project: Project = Depends(get_owned_project),
+    user: User = Depends(get_current_user),
     trace_id: str | None = Query(default=None, pattern="^[0-9a-f]{32}$"),
     limit: int | None = Query(default=None, ge=1, le=1000),
 ) -> StreamingResponse:
@@ -71,7 +72,7 @@ async def stream_project_events(
       without it the stream stays open until the client disconnects.
     """
     settings = get_settings()
-    user_id = project.owner_id
+    user_id = user.id
     if _active_streams[user_id] >= settings.max_sse_streams_per_user:
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
@@ -93,7 +94,11 @@ async def stream_project_events(
         async with get_session_factory()() as db:
             active_uid = await db.scalar(
                 select(BrowserSession.user_id)
-                .join(Project, Project.owner_id == BrowserSession.user_id)
+                .join(
+                    OrganizationMember,
+                    OrganizationMember.user_id == BrowserSession.user_id,
+                )
+                .join(Project, Project.organization_id == OrganizationMember.organization_id)
                 .where(
                     BrowserSession.token_hash == token_hash,
                     BrowserSession.expires_at > utcnow(),

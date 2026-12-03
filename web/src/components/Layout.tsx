@@ -1,9 +1,9 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 
 import { api } from "../lib/api";
-import { formatCost, formatTokens } from "../lib/format";
+import { formatCost, formatDuration, formatTokens } from "../lib/format";
 import type { StatsBucket } from "../lib/types";
 import { useAuth } from "../state/auth";
 import {
@@ -19,10 +19,13 @@ import {
   LogoMark,
   LogoutIcon,
   MenuIcon,
+  MessagesIcon,
   MoonIcon,
   MoreIcon,
   SearchIcon,
+  SparklesIcon,
   SunIcon,
+  UsersIcon,
 } from "./icons";
 import { useTheme } from "../lib/theme";
 import { Menu, MenuItem, Modal, PrimaryButton, TextInput } from "./ui";
@@ -100,11 +103,48 @@ function TopBar({
   const { projectId } = useParams();
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [searchMode, setSearchMode] = useState<"traces" | "spans">("traces");
+  const [popoverOpen, setPopoverOpen] = useState(false);
+  const searchBoxRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedQuery(query.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  useEffect(() => {
+    const onPointerDown = (e: MouseEvent) => {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
+        setPopoverOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPopoverOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, []);
+
+  const spanResults = useQuery({
+    queryKey: ["span-search", projectId, debouncedQuery],
+    queryFn: () => api.searchSpans(projectId!, { q: debouncedQuery, limit: 12 }),
+    enabled: !!projectId && searchMode === "spans" && debouncedQuery.length >= 2,
+  });
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!projectId) return;
     const q = query.trim();
+    if (searchMode === "spans") {
+      setDebouncedQuery(q);
+      setPopoverOpen(q.length >= 2);
+      return;
+    }
     navigate(q ? `/projects/${projectId}?q=${encodeURIComponent(q)}` : `/projects/${projectId}`);
   };
 
@@ -124,19 +164,111 @@ function TopBar({
         <div className="ml-auto flex min-w-0 items-center gap-2">
           {actions}
           {projectId && (
-            <form onSubmit={submit} className="hidden lg:block" role="search">
-              <label className="flex w-56 items-center gap-2 rounded-lg border border-hairline bg-surface-1 px-2.5 py-1.5 text-ink-muted focus-within:border-accent/60">
-                <SearchIcon size={14} className="shrink-0" />
-                <input
-                  type="search"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search traces…"
-                  aria-label="Search traces"
-                  className="w-full min-w-0 bg-transparent text-xs text-ink placeholder:text-ink-muted focus:outline-none"
-                />
-              </label>
-            </form>
+            <div ref={searchBoxRef} className="relative hidden lg:block">
+              <form onSubmit={submit} role="search" className="flex items-center gap-1.5">
+                <div className="inline-flex rounded-lg border border-hairline bg-surface-1 p-0.5 text-[10.5px]">
+                  {(
+                    [
+                      ["traces", "Traces"],
+                      ["spans", "Spans"],
+                    ] as const
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      aria-pressed={searchMode === mode}
+                      onClick={() => {
+                        setSearchMode(mode);
+                        if (mode === "spans" && query.trim().length >= 2) setPopoverOpen(true);
+                        else setPopoverOpen(false);
+                      }}
+                      className={`mono rounded-md px-2 py-0.5 transition-colors ${
+                        searchMode === mode
+                          ? "bg-surface-2 text-ink"
+                          : "text-ink-muted hover:text-ink"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <label className="flex w-56 items-center gap-2 rounded-lg border border-hairline bg-surface-1 px-2.5 py-1.5 text-ink-muted focus-within:border-accent/60">
+                  <SearchIcon size={14} className="shrink-0" />
+                  <input
+                    type="search"
+                    value={query}
+                    onFocus={() => {
+                      if (searchMode === "spans" && debouncedQuery.length >= 2) {
+                        setPopoverOpen(true);
+                      }
+                    }}
+                    onChange={(e) => {
+                      setQuery(e.target.value);
+                      if (searchMode === "spans") setPopoverOpen(e.target.value.trim().length >= 2);
+                    }}
+                    placeholder={
+                      searchMode === "spans" ? "Search span content…" : "Search traces…"
+                    }
+                    aria-label={searchMode === "spans" ? "Search spans" : "Search traces"}
+                    className="w-full min-w-0 bg-transparent text-xs text-ink placeholder:text-ink-muted focus:outline-none"
+                  />
+                </label>
+              </form>
+
+              {searchMode === "spans" && popoverOpen && debouncedQuery.length >= 2 && (
+                <div
+                  role="region"
+                  aria-label="Span search results"
+                  className="card panel-scroll absolute right-0 z-50 mt-2 max-h-96 w-[420px] overflow-y-auto p-2 shadow-2xl"
+                >
+                  {spanResults.isLoading ? (
+                    <p className="px-2 py-3 text-xs text-ink-muted">Searching spans…</p>
+                  ) : (spanResults.data?.items.length ?? 0) === 0 ? (
+                    <p className="px-2 py-3 text-xs text-ink-muted">
+                      No matching spans for &ldquo;{debouncedQuery}&rdquo;.
+                    </p>
+                  ) : (
+                    <>
+                      <p className="mono px-2 py-1 text-[10.5px] text-ink-muted">
+                        {spanResults.data!.total} span hit
+                        {spanResults.data!.total === 1 ? "" : "s"}
+                      </p>
+                      <ul className="flex flex-col gap-1">
+                        {spanResults.data!.items.map((hit) => (
+                          <li key={hit.span_pk}>
+                            <Link
+                              to={`/projects/${projectId}/traces/${hit.trace_pk}?span=${hit.span_id}`}
+                              onClick={() => setPopoverOpen(false)}
+                              className="block rounded-lg border border-transparent px-2.5 py-2 hover:border-hairline hover:bg-surface-2"
+                            >
+                              <div className="mono flex items-center gap-2 text-xs">
+                                <span className="truncate font-medium text-ink">{hit.name}</span>
+                                <span className="rounded bg-surface-1 px-1 py-0.5 text-[10px] text-ink-muted">
+                                  {hit.kind}
+                                </span>
+                                {hit.duration_ms !== null && (
+                                  <span className="ml-auto text-[10.5px] text-ink-muted tabular-nums">
+                                    {formatDuration(hit.duration_ms)}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="mono mt-0.5 truncate text-[10.5px] text-ink-muted">
+                                {hit.trace_name} · {hit.trace_id.slice(0, 8)}
+                              </p>
+                              {hit.snippet && (
+                                <p className="mt-1 line-clamp-2 text-[11px] text-ink-secondary">
+                                  {hit.snippet}
+                                </p>
+                              )}
+                            </Link>
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -166,7 +298,15 @@ function Sidebar({
   const segment = path.split("/")[3] ?? "";
   const section = onCompare
     ? "compare"
-    : ["datasets", "experiments", "evaluators", "settings"].includes(segment)
+    : [
+          "sessions",
+          "playground",
+          "datasets",
+          "experiments",
+          "evaluators",
+          "team",
+          "settings",
+        ].includes(segment)
       ? segment
       : "overview";
 
@@ -213,6 +353,15 @@ function Sidebar({
           active={path === "/projects"}
           narrow={narrow}
         />
+        {!projectId && (
+          <NavItem
+            to="/team"
+            icon={<UsersIcon />}
+            label="Team"
+            active={path === "/team"}
+            narrow={narrow}
+          />
+        )}
 
         {projectId && (
           <>
@@ -243,6 +392,20 @@ function Sidebar({
               icon={<GridIcon />}
               label="Overview"
               active={section === "overview"}
+              narrow={narrow}
+            />
+            <NavItem
+              to={`/projects/${projectId}/sessions`}
+              icon={<MessagesIcon />}
+              label="Sessions"
+              active={section === "sessions"}
+              narrow={narrow}
+            />
+            <NavItem
+              to={`/projects/${projectId}/playground`}
+              icon={<SparklesIcon />}
+              label="Playground"
+              active={section === "playground"}
               narrow={narrow}
             />
             {onCompare && (
@@ -278,6 +441,13 @@ function Sidebar({
               narrow={narrow}
             />
             <div className="my-3 border-t border-hairline" />
+            <NavItem
+              to={`/projects/${projectId}/team`}
+              icon={<UsersIcon />}
+              label="Team"
+              active={section === "team"}
+              narrow={narrow}
+            />
             <NavItem
               to={`/projects/${projectId}/settings`}
               icon={<GearIcon />}

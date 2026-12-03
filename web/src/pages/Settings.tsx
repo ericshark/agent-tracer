@@ -3,6 +3,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
+  BellIcon,
   CodeIcon,
   CoinIcon,
   FolderIcon,
@@ -22,14 +23,18 @@ import {
 } from "../components/ui";
 import { api } from "../lib/api";
 import { formatTimeAgo } from "../lib/format";
-import type {
-  ApiKey,
-  ApiKeyCreated,
-  ApiKeyScope,
-  Credential,
-  ModelPrice,
-  ScoreConfig,
-  ScoreDataType,
+import {
+  canAdminRole,
+  type AlertComparator,
+  type AlertMetric,
+  type AlertRule,
+  type ApiKey,
+  type ApiKeyCreated,
+  type ApiKeyScope,
+  type Credential,
+  type ModelPrice,
+  type ScoreConfig,
+  type ScoreDataType,
 } from "../lib/types";
 
 const ALL_SCOPES: ApiKeyScope[] = ["ingest", "read", "write"];
@@ -48,16 +53,27 @@ function ErrorBanner({ message }: { message: string | null | undefined }) {
 
 export function SettingsPage() {
   const { projectId } = useParams<{ projectId: string }>();
+  const projects = useQuery({ queryKey: ["projects"], queryFn: api.listProjects });
+  const project = projects.data?.find((p) => p.id === projectId);
+  const isAdmin = canAdminRole(project?.my_role);
+
   if (!projectId) return null;
   return (
     <Layout title="Settings">
       <div className="mx-auto flex max-w-4xl flex-col gap-5">
-        <ProjectSettingsSection projectId={projectId} />
-        <ApiKeysSection projectId={projectId} />
+        {!isAdmin && (
+          <p className="rounded-lg border border-hairline bg-surface-1 px-4 py-2.5 text-xs text-ink-muted">
+            You have <strong className="mono text-ink">{project?.my_role}</strong> access to this
+            project. Admin-only settings are shown in read-only mode.
+          </p>
+        )}
+        <ProjectSettingsSection projectId={projectId} isAdmin={isAdmin} />
+        <ApiKeysSection projectId={projectId} isAdmin={isAdmin} />
         <QuickstartSection />
-        <CredentialsSection projectId={projectId} />
-        <ModelPricesSection projectId={projectId} />
-        <ScoreConfigsSection projectId={projectId} />
+        <CredentialsSection projectId={projectId} isAdmin={isAdmin} />
+        <AlertsSection projectId={projectId} isAdmin={isAdmin} />
+        <ModelPricesSection projectId={projectId} isAdmin={isAdmin} />
+        <ScoreConfigsSection projectId={projectId} isAdmin={isAdmin} />
       </div>
     </Layout>
   );
@@ -74,7 +90,13 @@ function SectionTitle({ icon, children }: { icon: ReactNode; children: ReactNode
 
 /* ---------------------------------------------------------- Project settings */
 
-function ProjectSettingsSection({ projectId }: { projectId: string }) {
+function ProjectSettingsSection({
+  projectId,
+  isAdmin,
+}: {
+  projectId: string;
+  isAdmin: boolean;
+}) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.listProjects });
@@ -147,20 +169,22 @@ function ProjectSettingsSection({ projectId }: { projectId: string }) {
           </label>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <PrimaryButton type="submit" disabled={update.isPending || !name.trim()}>
+          <PrimaryButton type="submit" disabled={!isAdmin || update.isPending || !name.trim()}>
             {update.isPending ? "Saving…" : "Save changes"}
           </PrimaryButton>
           {savedNotice && <span className="mono text-xs text-good">Saved ✓</span>}
-          <GhostButton
-            type="button"
-            className="ml-auto !py-1.5 text-xs hover:!text-critical"
-            onClick={() => {
-              remove.reset();
-              setConfirmDelete(true);
-            }}
-          >
-            Delete project
-          </GhostButton>
+          {isAdmin && (
+            <GhostButton
+              type="button"
+              className="ml-auto !py-1.5 text-xs hover:!text-critical"
+              onClick={() => {
+                remove.reset();
+                setConfirmDelete(true);
+              }}
+            >
+              Delete project
+            </GhostButton>
+          )}
         </div>
       </form>
 
@@ -207,7 +231,7 @@ function ProjectSettingsSection({ projectId }: { projectId: string }) {
 
 /* ------------------------------------------------------------------ API keys */
 
-function ApiKeysSection({ projectId }: { projectId: string }) {
+function ApiKeysSection({ projectId, isAdmin }: { projectId: string; isAdmin: boolean }) {
   const queryClient = useQueryClient();
   const keys = useQuery({
     queryKey: ["api-keys", projectId],
@@ -266,7 +290,10 @@ function ApiKeysSection({ projectId }: { projectId: string }) {
             onChange={(e) => setName(e.target.value)}
             className="w-full sm:w-64"
           />
-          <PrimaryButton type="submit" disabled={create.isPending || scopes.length === 0}>
+          <PrimaryButton
+            type="submit"
+            disabled={!isAdmin || create.isPending || scopes.length === 0}
+          >
             {create.isPending ? "Generating…" : "Generate key"}
           </PrimaryButton>
         </div>
@@ -325,7 +352,7 @@ function ApiKeysSection({ projectId }: { projectId: string }) {
                 </span>
                 {key.revoked_at ? (
                   <span className="ml-auto text-xs text-critical">revoked</span>
-                ) : (
+                ) : isAdmin ? (
                   <GhostButton
                     className="ml-auto !px-2 !py-1 text-xs"
                     onClick={() => {
@@ -335,7 +362,7 @@ function ApiKeysSection({ projectId }: { projectId: string }) {
                   >
                     Revoke
                   </GhostButton>
-                )}
+                ) : null}
               </li>
             );
           })}
@@ -523,7 +550,13 @@ function QuickstartSection() {
 
 /* --------------------------------------------------------------- credentials */
 
-function CredentialsSection({ projectId }: { projectId: string }) {
+function CredentialsSection({
+  projectId,
+  isAdmin,
+}: {
+  projectId: string;
+  isAdmin: boolean;
+}) {
   const queryClient = useQueryClient();
   const credentials = useQuery({
     queryKey: ["credentials", projectId],
@@ -584,6 +617,7 @@ function CredentialsSection({ projectId }: { projectId: string }) {
           >
             <option value="anthropic">Anthropic</option>
             <option value="openai">OpenAI-compatible</option>
+            <option value="gemini">Google Gemini</option>
           </select>
         </label>
         <label className="flex flex-col gap-1 text-xs text-ink-muted">
@@ -592,23 +626,27 @@ function CredentialsSection({ projectId }: { projectId: string }) {
             type="password"
             value={apiKey}
             onChange={(e) => setApiKey(e.target.value)}
-            placeholder="sk-…"
+            placeholder={provider === "gemini" ? "AIza…" : "sk-…"}
             className="w-full sm:w-64"
             required
           />
         </label>
-        {provider === "openai" && (
+        {(provider === "openai" || provider === "gemini") && (
           <label className="flex flex-col gap-1 text-xs text-ink-muted">
             Base URL (optional)
             <TextInput
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
-              placeholder="https://api.openai.com"
+              placeholder={
+                provider === "gemini"
+                  ? "https://generativelanguage.googleapis.com"
+                  : "https://api.openai.com"
+              }
               className="w-full sm:w-64"
             />
           </label>
         )}
-        <PrimaryButton type="submit" disabled={save.isPending || apiKey.length < 8}>
+        <PrimaryButton type="submit" disabled={!isAdmin || save.isPending || apiKey.length < 8}>
           {save.isPending ? "Saving…" : "Save"}
         </PrimaryButton>
       </form>
@@ -630,15 +668,17 @@ function CredentialsSection({ projectId }: { projectId: string }) {
               {cred.base_url && (
                 <span className="mono text-xs text-ink-muted">{cred.base_url}</span>
               )}
-              <GhostButton
-                className="ml-auto !px-2 !py-1 text-xs"
-                onClick={() => {
-                  remove.reset();
-                  setConfirmRemove(cred);
-                }}
-              >
-                Remove
-              </GhostButton>
+              {isAdmin && (
+                <GhostButton
+                  className="ml-auto !px-2 !py-1 text-xs"
+                  onClick={() => {
+                    remove.reset();
+                    setConfirmRemove(cred);
+                  }}
+                >
+                  Remove
+                </GhostButton>
+              )}
             </li>
           ))}
         </ul>
@@ -680,9 +720,367 @@ function CredentialsSection({ projectId }: { projectId: string }) {
   );
 }
 
+/* --------------------------------------------------------------- Alerts */
+
+const METRIC_LABELS: Record<AlertMetric, string> = {
+  error_rate: "Error rate (0–1)",
+  p95_latency_ms: "P95 latency (ms)",
+  cost_usd: "Spend (USD)",
+  score_mean: "Score mean",
+};
+
+function AlertsSection({ projectId, isAdmin }: { projectId: string; isAdmin: boolean }) {
+  const queryClient = useQueryClient();
+  const alerts = useQuery({
+    queryKey: ["alerts", projectId],
+    queryFn: () => api.listAlerts(projectId),
+  });
+  const events = useQuery({
+    queryKey: ["alert-events", projectId],
+    queryFn: () => api.listAlertEvents(projectId, 20),
+  });
+
+  const [name, setName] = useState("");
+  const [metric, setMetric] = useState<AlertMetric>("error_rate");
+  const [scoreName, setScoreName] = useState("");
+  const [comparator, setComparator] = useState<AlertComparator>("gt");
+  const [threshold, setThreshold] = useState("0.2");
+  const [windowMinutes, setWindowMinutes] = useState("60");
+  const [cooldownMinutes, setCooldownMinutes] = useState("60");
+  const [webhookUrl, setWebhookUrl] = useState("");
+  const [webhookSecret, setWebhookSecret] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState<AlertRule | null>(null);
+  const [testFeedback, setTestFeedback] = useState<string | null>(null);
+
+  const create = useMutation({
+    mutationFn: () =>
+      api.createAlert(projectId, {
+        name: name.trim(),
+        metric,
+        score_name: metric === "score_mean" ? scoreName.trim() : null,
+        comparator,
+        threshold: Number(threshold),
+        window_minutes: Number(windowMinutes) || 60,
+        cooldown_minutes: Number(cooldownMinutes) || 60,
+        webhook_url: webhookUrl.trim(),
+        webhook_secret: webhookSecret.trim() || null,
+      }),
+    onSuccess: () => {
+      setName("");
+      setScoreName("");
+      setWebhookUrl("");
+      setWebhookSecret("");
+      void queryClient.invalidateQueries({ queryKey: ["alerts", projectId] });
+    },
+  });
+
+  const toggle = useMutation({
+    mutationFn: (rule: AlertRule) => api.updateAlert(rule.id, { enabled: !rule.enabled }),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["alerts", projectId] }),
+  });
+
+  const remove = useMutation({
+    mutationFn: (ruleId: string) => api.deleteAlert(ruleId),
+    onSuccess: () => {
+      setConfirmDelete(null);
+      void queryClient.invalidateQueries({ queryKey: ["alerts", projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["alert-events", projectId] });
+    },
+  });
+
+  const testRule = useMutation({
+    mutationFn: (ruleId: string) => api.testAlert(ruleId),
+    onSuccess: (ev) => {
+      setTestFeedback(
+        ev.status === "sent"
+          ? `Test webhook delivered for "${ev.alert_rule_name ?? "alert"}".`
+          : `Test webhook failed: ${ev.error ?? "unknown error"}`,
+      );
+      void queryClient.invalidateQueries({ queryKey: ["alert-events", projectId] });
+    },
+  });
+
+  return (
+    <section className="card p-5">
+      <SectionTitle icon={<BellIcon size={14} />}>Real-time webhook alerts</SectionTitle>
+      <p className="mt-2 text-xs text-ink-muted">
+        Evaluate live error rate, P95 latency, spend, or score mean every minute and deliver signed
+        HTTPS webhooks (with optional HMAC-SHA256{" "}
+        <code className="mono">X-Agent-Tracer-Signature</code>).
+      </p>
+
+      {isAdmin && (
+        <form
+          className="mt-4 flex flex-col gap-3"
+          onSubmit={(e: FormEvent) => {
+            e.preventDefault();
+            if (name.trim() && webhookUrl.trim()) create.mutate();
+          }}
+        >
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            <label className="flex flex-col gap-1 text-xs text-ink-muted">
+              Alert name
+              <TextInput
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="High error rate"
+                required
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs text-ink-muted">
+              Metric
+              <select
+                aria-label="Alert metric"
+                value={metric}
+                onChange={(e) => setMetric(e.target.value as AlertMetric)}
+                className="rounded-lg border border-hairline bg-surface-2 px-2 py-1.5 text-sm text-ink"
+              >
+                {Object.entries(METRIC_LABELS).map(([k, label]) => (
+                  <option key={k} value={k}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-xs text-ink-muted">
+              Condition
+              <select
+                aria-label="Alert comparator"
+                value={comparator}
+                onChange={(e) => setComparator(e.target.value as AlertComparator)}
+                className="mono rounded-lg border border-hairline bg-surface-2 px-2 py-1.5 text-sm text-ink"
+              >
+                <option value="gt">&gt; greater than</option>
+                <option value="lt">&lt; less than</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-xs text-ink-muted">
+              Threshold
+              <TextInput
+                type="number"
+                step="any"
+                value={threshold}
+                onChange={(e) => setThreshold(e.target.value)}
+                className="mono"
+                required
+              />
+            </label>
+          </div>
+
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            {metric === "score_mean" && (
+              <label className="flex flex-col gap-1 text-xs text-ink-muted">
+                Score name
+                <TextInput
+                  value={scoreName}
+                  onChange={(e) => setScoreName(e.target.value)}
+                  placeholder="answer_relevance"
+                  className="mono"
+                  required
+                />
+              </label>
+            )}
+            <label className="flex flex-col gap-1 text-xs text-ink-muted">
+              Window (min)
+              <TextInput
+                type="number"
+                min={1}
+                value={windowMinutes}
+                onChange={(e) => setWindowMinutes(e.target.value)}
+                className="mono"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs text-ink-muted">
+              Cooldown (min)
+              <TextInput
+                type="number"
+                min={1}
+                value={cooldownMinutes}
+                onChange={(e) => setCooldownMinutes(e.target.value)}
+                className="mono"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs text-ink-muted sm:col-span-2">
+              HTTPS webhook URL
+              <TextInput
+                type="url"
+                value={webhookUrl}
+                onChange={(e) => setWebhookUrl(e.target.value)}
+                placeholder="https://hooks.example.com/agent-tracer"
+                className="mono"
+                required
+              />
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-ink-muted">
+              Webhook signing secret (optional)
+              <TextInput
+                type="password"
+                value={webhookSecret}
+                onChange={(e) => setWebhookSecret(e.target.value)}
+                placeholder="whsec_…"
+                className="mono"
+              />
+            </label>
+            <PrimaryButton
+              type="submit"
+              disabled={create.isPending || !name.trim() || !webhookUrl.trim()}
+            >
+              {create.isPending ? "Creating…" : "Create alert"}
+            </PrimaryButton>
+          </div>
+        </form>
+      )}
+
+      <ErrorBanner
+        message={
+          (create.isError ? (create.error as Error).message : null) ??
+          (toggle.isError ? (toggle.error as Error).message : null) ??
+          (testRule.isError ? (testRule.error as Error).message : null) ??
+          (!confirmDelete && remove.isError ? (remove.error as Error).message : null)
+        }
+      />
+      {testFeedback && (
+        <p className="mt-3 rounded-lg border border-hairline bg-surface-2 px-3 py-2 text-xs text-ink-secondary">
+          {testFeedback}
+        </p>
+      )}
+
+      {alerts.isLoading ? (
+        <div className="mt-4">
+          <Spinner />
+        </div>
+      ) : (
+        <ul className="mt-4 flex flex-col gap-2">
+          {(alerts.data ?? []).map((rule) => (
+            <li
+              key={rule.id}
+              className="flex flex-wrap items-center gap-2 rounded-lg border border-hairline bg-surface-2/50 px-3 py-2 text-xs"
+            >
+              <span className="mono text-[13px] font-medium text-ink">{rule.name}</span>
+              <span className="mono text-ink-secondary">
+                {rule.metric}
+                {rule.score_name ? `(${rule.score_name})` : ""}{" "}
+                {rule.comparator === "gt" ? ">" : "<"} {rule.threshold}
+              </span>
+              <span className="mono text-ink-muted">
+                {rule.window_minutes}m window · {rule.cooldown_minutes}m cooldown
+              </span>
+              {rule.has_secret && (
+                <span className="mono rounded border border-hairline bg-surface-1 px-1.5 py-0.5 text-[10px] text-ink-secondary">
+                  HMAC
+                </span>
+              )}
+              <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                {isAdmin ? (
+                  <>
+                    <GhostButton
+                      type="button"
+                      className="!px-2 !py-1 text-xs"
+                      disabled={toggle.isPending}
+                      onClick={() => toggle.mutate(rule)}
+                    >
+                      {rule.enabled ? "Enabled" : "Paused"}
+                    </GhostButton>
+                    <GhostButton
+                      type="button"
+                      className="!px-2 !py-1 text-xs"
+                      disabled={testRule.isPending}
+                      onClick={() => {
+                        setTestFeedback(null);
+                        testRule.mutate(rule.id);
+                      }}
+                    >
+                      Test webhook
+                    </GhostButton>
+                    <GhostButton
+                      type="button"
+                      className="!px-2 !py-1 text-xs hover:!text-critical"
+                      onClick={() => setConfirmDelete(rule)}
+                    >
+                      Delete
+                    </GhostButton>
+                  </>
+                ) : (
+                  <span className="mono text-ink-muted">
+                    {rule.enabled ? "enabled" : "paused"}
+                  </span>
+                )}
+              </div>
+            </li>
+          ))}
+          {(alerts.data ?? []).length === 0 && (
+            <p className="text-xs text-ink-muted">No alert rules configured yet.</p>
+          )}
+        </ul>
+      )}
+
+      {(events.data?.length ?? 0) > 0 && (
+        <div className="mt-4 border-t border-hairline pt-4">
+          <p className="mono mb-2 text-[11px] font-medium tracking-wider text-ink-muted uppercase">
+            Recent alert deliveries
+          </p>
+          <ul className="flex flex-col gap-1.5">
+            {events.data!.slice(0, 8).map((ev) => (
+              <li
+                key={ev.id}
+                className="mono flex flex-wrap items-center gap-2 rounded-md border border-hairline bg-page px-2.5 py-1.5 text-[11px]"
+              >
+                <span className={ev.status === "sent" ? "text-good" : "text-critical"}>
+                  {ev.status === "sent" ? "✓ sent" : "✕ failed"}
+                </span>
+                <span className="text-ink">{ev.alert_rule_name ?? ev.alert_rule_id.slice(0, 8)}</span>
+                <span className="text-ink-muted">
+                  value={ev.metric_value} (threshold {ev.threshold})
+                </span>
+                {ev.error && <span className="truncate text-critical">{ev.error}</span>}
+                <span className="ml-auto text-ink-muted">{formatTimeAgo(ev.triggered_at)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {confirmDelete && (
+        <Modal
+          title="Delete alert rule"
+          onClose={() => {
+            if (!remove.isPending) setConfirmDelete(null);
+          }}
+        >
+          <p className="text-sm text-ink-secondary">
+            Delete alert rule <span className="mono text-ink">{confirmDelete.name}</span> and its
+            delivery history?
+          </p>
+          <ErrorBanner message={remove.isError ? (remove.error as Error).message : null} />
+          <div className="mt-5 flex justify-end gap-2">
+            <GhostButton
+              type="button"
+              disabled={remove.isPending}
+              onClick={() => setConfirmDelete(null)}
+            >
+              Cancel
+            </GhostButton>
+            <PrimaryButton
+              type="button"
+              disabled={remove.isPending}
+              onClick={() => remove.mutate(confirmDelete.id)}
+              className="!bg-critical !text-white hover:!bg-critical/90"
+            >
+              {remove.isPending ? "Deleting…" : "Delete alert"}
+            </PrimaryButton>
+          </div>
+        </Modal>
+      )}
+    </section>
+  );
+}
+
 /* ----------------------------------------------------- Model price overrides */
 
-function ModelPricesSection({ projectId }: { projectId: string }) {
+function ModelPricesSection({ projectId, isAdmin }: { projectId: string; isAdmin: boolean }) {
   const queryClient = useQueryClient();
   const prices = useQuery({
     queryKey: ["model-prices", projectId],
@@ -816,7 +1214,9 @@ function ModelPricesSection({ projectId }: { projectId: string }) {
         <div>
           <PrimaryButton
             type="submit"
-            disabled={save.isPending || !prefix.trim() || inputPerMtok === "" || outputPerMtok === ""}
+            disabled={
+              !isAdmin || save.isPending || !prefix.trim() || inputPerMtok === "" || outputPerMtok === ""
+            }
           >
             {save.isPending ? "Saving…" : "Save price override"}
           </PrimaryButton>
@@ -848,23 +1248,25 @@ function ModelPricesSection({ projectId }: { projectId: string }) {
                 {p.cache_read_per_mtok != null && ` · cache r $${p.cache_read_per_mtok}`}
                 {p.cache_write_per_mtok != null && ` · cache w $${p.cache_write_per_mtok}`}
               </span>
-              <div className="ml-auto flex items-center gap-1.5">
-                <GhostButton
-                  type="button"
-                  className="!px-2 !py-1 text-xs"
-                  onClick={() => loadForEdit(p)}
-                >
-                  Edit
-                </GhostButton>
-                <GhostButton
-                  type="button"
-                  className="!px-2 !py-1 text-xs hover:!text-critical"
-                  disabled={remove.isPending}
-                  onClick={() => remove.mutate(p.id)}
-                >
-                  Delete
-                </GhostButton>
-              </div>
+              {isAdmin && (
+                <div className="ml-auto flex items-center gap-1.5">
+                  <GhostButton
+                    type="button"
+                    className="!px-2 !py-1 text-xs"
+                    onClick={() => loadForEdit(p)}
+                  >
+                    Edit
+                  </GhostButton>
+                  <GhostButton
+                    type="button"
+                    className="!px-2 !py-1 text-xs hover:!text-critical"
+                    disabled={remove.isPending}
+                    onClick={() => remove.mutate(p.id)}
+                  >
+                    Delete
+                  </GhostButton>
+                </div>
+              )}
             </li>
           ))}
           {(prices.data ?? []).length === 0 && (
@@ -878,7 +1280,7 @@ function ModelPricesSection({ projectId }: { projectId: string }) {
 
 /* ------------------------------------------------------------- Score configs */
 
-function ScoreConfigsSection({ projectId }: { projectId: string }) {
+function ScoreConfigsSection({ projectId, isAdmin }: { projectId: string; isAdmin: boolean }) {
   const queryClient = useQueryClient();
   const configs = useQuery({
     queryKey: ["score-configs", projectId],
@@ -1048,7 +1450,7 @@ function ScoreConfigsSection({ projectId }: { projectId: string }) {
               placeholder="Guidelines for annotators"
             />
           </label>
-          <PrimaryButton type="submit" disabled={save.isPending || !name.trim()}>
+          <PrimaryButton type="submit" disabled={!isAdmin || save.isPending || !name.trim()}>
             {save.isPending ? "Saving…" : "Save score config"}
           </PrimaryButton>
         </div>
@@ -1087,23 +1489,25 @@ function ScoreConfigsSection({ projectId }: { projectId: string }) {
                 <span className="mono text-ink-muted">{cfg.categories.join(" · ")}</span>
               )}
               {cfg.description && <span className="text-ink-secondary">{cfg.description}</span>}
-              <div className="ml-auto flex items-center gap-1.5">
-                <GhostButton
-                  type="button"
-                  className="!px-2 !py-1 text-xs"
-                  onClick={() => loadForEdit(cfg)}
-                >
-                  Edit
-                </GhostButton>
-                <GhostButton
-                  type="button"
-                  className="!px-2 !py-1 text-xs hover:!text-critical"
-                  disabled={remove.isPending}
-                  onClick={() => remove.mutate(cfg.id)}
-                >
-                  Delete
-                </GhostButton>
-              </div>
+              {isAdmin && (
+                <div className="ml-auto flex items-center gap-1.5">
+                  <GhostButton
+                    type="button"
+                    className="!px-2 !py-1 text-xs"
+                    onClick={() => loadForEdit(cfg)}
+                  >
+                    Edit
+                  </GhostButton>
+                  <GhostButton
+                    type="button"
+                    className="!px-2 !py-1 text-xs hover:!text-critical"
+                    disabled={remove.isPending}
+                    onClick={() => remove.mutate(cfg.id)}
+                  >
+                    Delete
+                  </GhostButton>
+                </div>
+              )}
             </li>
           ))}
           {(configs.data ?? []).length === 0 && (

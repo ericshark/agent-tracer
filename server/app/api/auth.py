@@ -3,7 +3,7 @@ from datetime import timedelta
 from secrets import token_urlsafe
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,10 +12,36 @@ from app.api.live import invalidate_session, invalidate_user_sessions
 from app.config import get_settings
 from app.core.security import hash_api_key, hash_password, verify_password
 from app.db import get_db
-from app.models import BrowserSession, User, utcnow
+from app.models import BrowserSession, Organization, OrganizationMember, User, utcnow
 from app.schemas.auth import DeleteAccountRequest, LoginRequest, RegisterRequest, UserOut
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+
+
+async def ensure_personal_org(db: AsyncSession, user: User) -> Organization:
+    """Return an organization the user belongs to (preferring owner/admin), creating a
+    personal workspace if the user does not belong to any organization yet."""
+    existing = (
+        await db.execute(
+            select(Organization)
+            .join(OrganizationMember, OrganizationMember.organization_id == Organization.id)
+            .where(
+                OrganizationMember.user_id == user.id,
+                OrganizationMember.role.in_(("owner", "admin")),
+            )
+            .order_by(Organization.created_at)
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        return existing
+    workspace_name = f"{(user.name or 'Personal').strip()}'s Workspace"[:120]
+    org = Organization(name=workspace_name, slug=f"personal-{user.id.hex[:12]}")
+    db.add(org)
+    await db.flush()
+    db.add(OrganizationMember(organization_id=org.id, user_id=user.id, role="owner"))
+    await db.flush()
+    return org
 
 
 @router.post(
@@ -44,6 +70,7 @@ async def register(
         raise HTTPException(
             status.HTTP_409_CONFLICT, "An account with this email already exists"
         ) from None
+    await ensure_personal_org(db, user)
     await start_session(request, response, db, user)
     return UserOut.model_validate(user)
 
@@ -130,6 +157,23 @@ async def delete_account(
 ) -> None:
     if not await asyncio.to_thread(verify_password, payload.password, user.password_hash):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Incorrect password")
+    # Clean up organizations where this user is the sole member.
+    sole_org_ids = (
+        await db.execute(
+            select(OrganizationMember.organization_id)
+            .where(
+                OrganizationMember.organization_id.in_(
+                    select(OrganizationMember.organization_id).where(
+                        OrganizationMember.user_id == user.id
+                    )
+                )
+            )
+            .group_by(OrganizationMember.organization_id)
+            .having(func.count(OrganizationMember.id) == 1)
+        )
+    ).scalars().all()
+    if sole_org_ids:
+        await db.execute(delete(Organization).where(Organization.id.in_(sole_org_ids)))
     await db.execute(delete(User).where(User.id == user.id))
     await db.commit()
     invalidate_user_sessions(user.id)

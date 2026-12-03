@@ -1,7 +1,12 @@
 import type {
+  AlertComparator,
+  AlertEvent,
+  AlertMetric,
+  AlertRule,
   ApiKey,
   ApiKeyCreated,
   ApiKeyScope,
+  AuditLogList,
   CompareResult,
   Credential,
   Dataset,
@@ -14,18 +19,31 @@ import type {
   ExperimentComparison,
   ExperimentItemList,
   ModelPrice,
-  ProjectStats,
+  OnlineEvalRule,
+  Organization,
+  OrgInvite,
+  OrgInviteCreated,
+  OrgMember,
+  OrgRole,
+  PlaygroundModelTarget,
+  PlaygroundRunResponse,
   Project,
+  ProjectStats,
   PublicTrace,
   Replay,
+  SavedView,
   Score,
   ScoreConfig,
   ScoreDataType,
   ScoreSummary,
+  SessionDetail,
+  SessionList,
   ShareLink,
+  SpanSearchResponse,
   TraceDetail,
   TraceList,
   User,
+  UserAnalyticsList,
 } from "./types";
 
 export class ApiError extends Error {
@@ -83,7 +101,7 @@ export const api = {
 
   // projects
   listProjects: () => request<Project[]>("/api/projects"),
-  createProject: (payload: { name: string; description?: string }) =>
+  createProject: (payload: { name: string; description?: string; organization_id?: string }) =>
     request<Project>("/api/projects", { method: "POST", body: JSON.stringify(payload) }),
   updateProject: (id: string, payload: { name?: string; description?: string }) =>
     request<Project>(`/api/projects/${id}`, { method: "PATCH", body: JSON.stringify(payload) }),
@@ -360,4 +378,181 @@ export const api = {
   getSharedTrace: (token: string) => request<PublicTrace>("/api/share", {
     method: "POST", credentials: "omit", body: JSON.stringify({ token }),
   }),
+
+  // sessions & user analytics
+  listSessions: (
+    projectId: string,
+    params: { q?: string; user_id?: string; limit?: number; offset?: number } = {},
+  ) => {
+    const search = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== "") search.set(key, String(value));
+    }
+    return request<SessionList>(`/api/projects/${projectId}/sessions?${search}`);
+  },
+  getSession: (projectId: string, sessionId: string) =>
+    request<SessionDetail>(
+      `/api/projects/${projectId}/sessions/${encodeURIComponent(sessionId)}`,
+    ),
+  listUsersAnalytics: (
+    projectId: string,
+    params: { q?: string; limit?: number; offset?: number } = {},
+  ) => {
+    const search = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== "") search.set(key, String(value));
+    }
+    return request<UserAnalyticsList>(`/api/projects/${projectId}/users?${search}`);
+  },
+
+  // playground
+  runPlayground: (
+    projectId: string,
+    payload: {
+      targets: PlaygroundModelTarget[];
+      system?: string;
+      messages: Array<{ role: string; content: unknown }>;
+      variables?: Record<string, string>;
+      max_tokens?: number;
+    },
+  ) =>
+    request<PlaygroundRunResponse>(`/api/projects/${projectId}/playground/run`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  // online eval rules
+  listOnlineEvalRules: (projectId: string) =>
+    request<OnlineEvalRule[]>(`/api/projects/${projectId}/online-eval-rules`),
+  createOnlineEvalRule: (
+    projectId: string,
+    payload: {
+      evaluator_id: string;
+      enabled?: boolean;
+      sample_rate?: number;
+      filter_name?: string | null;
+      filter_environment?: string | null;
+      filter_status?: "ok" | "error" | null;
+    },
+  ) =>
+    request<OnlineEvalRule>(`/api/projects/${projectId}/online-eval-rules`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateOnlineEvalRule: (
+    ruleId: string,
+    payload: {
+      enabled?: boolean;
+      sample_rate?: number;
+      filter_name?: string | null;
+      filter_environment?: string | null;
+      filter_status?: "ok" | "error" | null;
+    },
+  ) =>
+    request<OnlineEvalRule>(`/api/online-eval-rules/${ruleId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteOnlineEvalRule: (ruleId: string) =>
+    request<void>(`/api/online-eval-rules/${ruleId}`, { method: "DELETE" }),
+
+  // alerts
+  listAlerts: (projectId: string) => request<AlertRule[]>(`/api/projects/${projectId}/alerts`),
+  createAlert: (
+    projectId: string,
+    payload: {
+      name: string;
+      enabled?: boolean;
+      metric: AlertMetric;
+      score_name?: string | null;
+      comparator: AlertComparator;
+      threshold: number;
+      window_minutes?: number;
+      cooldown_minutes?: number;
+      webhook_url: string;
+      webhook_secret?: string | null;
+    },
+  ) =>
+    request<AlertRule>(`/api/projects/${projectId}/alerts`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateAlert: (
+    ruleId: string,
+    payload: {
+      name?: string;
+      enabled?: boolean;
+      threshold?: number;
+      window_minutes?: number;
+      cooldown_minutes?: number;
+      webhook_url?: string;
+      webhook_secret?: string | null;
+    },
+  ) =>
+    request<AlertRule>(`/api/alerts/${ruleId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteAlert: (ruleId: string) => request<void>(`/api/alerts/${ruleId}`, { method: "DELETE" }),
+  testAlert: (ruleId: string) =>
+    request<AlertEvent>(`/api/alerts/${ruleId}/test`, { method: "POST" }),
+  listAlertEvents: (projectId: string, limit = 50) =>
+    request<AlertEvent[]>(`/api/projects/${projectId}/alert-events?limit=${limit}`),
+
+  // full-text span search & saved views
+  searchSpans: (
+    projectId: string,
+    params: { q: string; kind?: string; status?: string; limit?: number },
+  ) => {
+    const search = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== "") search.set(key, String(value));
+    }
+    return request<SpanSearchResponse>(`/api/projects/${projectId}/search?${search}`);
+  },
+  listSavedViews: (projectId: string) =>
+    request<SavedView[]>(`/api/projects/${projectId}/views`),
+  createSavedView: (projectId: string, payload: { name: string; filters: Record<string, string> }) =>
+    request<SavedView>(`/api/projects/${projectId}/views`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteSavedView: (projectId: string, viewId: string) =>
+    request<void>(`/api/projects/${projectId}/views/${viewId}`, { method: "DELETE" }),
+
+  // organizations, team RBAC, invites & audit log
+  listOrgs: () => request<Organization[]>("/api/orgs"),
+  createOrg: (payload: { name: string; slug?: string }) =>
+    request<Organization>("/api/orgs", { method: "POST", body: JSON.stringify(payload) }),
+  listOrgMembers: (orgId: string) => request<OrgMember[]>(`/api/orgs/${orgId}/members`),
+  updateOrgMemberRole: (orgId: string, userId: string, role: OrgRole) =>
+    request<OrgMember>(`/api/orgs/${orgId}/members/${userId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ role }),
+    }),
+  removeOrgMember: (orgId: string, userId: string) =>
+    request<void>(`/api/orgs/${orgId}/members/${userId}`, { method: "DELETE" }),
+  listOrgInvites: (orgId: string) => request<OrgInvite[]>(`/api/orgs/${orgId}/invites`),
+  createOrgInvite: (orgId: string, payload: { email: string; role: OrgRole }) =>
+    request<OrgInviteCreated>(`/api/orgs/${orgId}/invites`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  revokeOrgInvite: (orgId: string, inviteId: string) =>
+    request<void>(`/api/orgs/${orgId}/invites/${inviteId}`, { method: "DELETE" }),
+  acceptOrgInvite: (token: string) =>
+    request<Organization>("/api/invites/accept", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    }),
+  listAuditLogs: (
+    orgId: string,
+    params: { action?: string; resource_type?: string; project_id?: string; limit?: number; offset?: number } = {},
+  ) => {
+    const search = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== "") search.set(key, String(value));
+    }
+    return request<AuditLogList>(`/api/orgs/${orgId}/audit-logs?${search}`);
+  },
 };

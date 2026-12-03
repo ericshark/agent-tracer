@@ -6,7 +6,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.access import can_access, load_trace
+from app.api.access import ROLE_RANK, load_trace, require_project_role
 from app.api.deps import (
     get_current_user,
     get_owned_project,
@@ -23,7 +23,7 @@ from app.core.datasets import (
     root_span,
 )
 from app.db import get_db
-from app.models import Dataset, DatasetItem, Project, User, utcnow
+from app.models import Dataset, DatasetItem, OrganizationMember, Project, User, utcnow
 from app.schemas.datasets import (
     DatasetCreate,
     DatasetImport,
@@ -40,15 +40,28 @@ from app.schemas.datasets import (
 router = APIRouter(tags=["datasets"])
 
 
-async def load_dataset(db: AsyncSession, user: User, dataset_id: uuid.UUID) -> Dataset:
-    result = await db.execute(
-        select(Dataset)
-        .join(Project, Dataset.project_id == Project.id)
-        .where(Dataset.id == dataset_id, can_access(user))
-    )
-    dataset = result.scalar_one_or_none()
-    if dataset is None:
+async def load_dataset(
+    db: AsyncSession, user: User, dataset_id: uuid.UUID, *, min_role: str = "viewer"
+) -> Dataset:
+    row = (
+        await db.execute(
+            select(Dataset, OrganizationMember.role)
+            .join(Project, Dataset.project_id == Project.id)
+            .join(
+                OrganizationMember,
+                (OrganizationMember.organization_id == Project.organization_id)
+                & (OrganizationMember.user_id == user.id),
+            )
+            .where(Dataset.id == dataset_id)
+        )
+    ).first()
+    if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Dataset not found")
+    dataset, role = row
+    if ROLE_RANK.get(role, 0) < ROLE_RANK[min_role]:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, f"This action requires the '{min_role}' role or higher"
+        )
     return dataset
 
 
@@ -57,7 +70,15 @@ async def get_owned_dataset(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> Dataset:
-    return await load_dataset(db, user, dataset_id)
+    return await load_dataset(db, user, dataset_id, min_role="viewer")
+
+
+async def get_member_dataset(
+    dataset_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Dataset:
+    return await load_dataset(db, user, dataset_id, min_role="member")
 
 
 async def _out(db: AsyncSession, dataset: Dataset) -> DatasetOut:
@@ -107,7 +128,7 @@ async def list_datasets(
 )
 async def create_dataset(
     payload: DatasetCreate,
-    project: Project = Depends(get_owned_project),
+    project: Project = Depends(require_project_role("member")),
     db: AsyncSession = Depends(get_db),
 ) -> DatasetOut:
     dataset = await _create(db, project, payload)
@@ -125,7 +146,7 @@ async def get_dataset(
 @router.patch("/api/datasets/{dataset_id}", response_model=DatasetOut)
 async def update_dataset(
     payload: DatasetUpdate,
-    dataset: Dataset = Depends(get_owned_dataset),
+    dataset: Dataset = Depends(get_member_dataset),
     db: AsyncSession = Depends(get_db),
 ) -> DatasetOut:
     if payload.name is not None and payload.name != dataset.name:
@@ -147,7 +168,7 @@ async def update_dataset(
 
 @router.delete("/api/datasets/{dataset_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_dataset(
-    dataset: Dataset = Depends(get_owned_dataset), db: AsyncSession = Depends(get_db)
+    dataset: Dataset = Depends(get_member_dataset), db: AsyncSession = Depends(get_db)
 ) -> None:
     await db.delete(dataset)
     await db.commit()
@@ -185,7 +206,7 @@ async def list_items(
 )
 async def create_items(
     payload: DatasetItemsCreate,
-    dataset: Dataset = Depends(get_owned_dataset),
+    dataset: Dataset = Depends(get_member_dataset),
     db: AsyncSession = Depends(get_db),
 ) -> list[DatasetItemOut]:
     rows = add_items(db, dataset, payload.items)
@@ -200,7 +221,7 @@ async def create_items(
 )
 async def create_items_from_traces(
     payload: ItemsFromTraces,
-    dataset: Dataset = Depends(get_owned_dataset),
+    dataset: Dataset = Depends(get_member_dataset),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> list[DatasetItemOut]:
@@ -231,7 +252,7 @@ async def create_items_from_traces(
 )
 async def import_items(
     payload: DatasetImport,
-    dataset: Dataset = Depends(get_owned_dataset),
+    dataset: Dataset = Depends(get_member_dataset),
     db: AsyncSession = Depends(get_db),
 ) -> list[DatasetItemOut]:
     """Import JSONL (one object per line) or CSV (header row required).
@@ -276,15 +297,28 @@ async def export_items(
     )
 
 
-async def _load_item(db: AsyncSession, user: User, item_id: uuid.UUID) -> DatasetItem:
-    result = await db.execute(
-        select(DatasetItem)
-        .join(Project, DatasetItem.project_id == Project.id)
-        .where(DatasetItem.id == item_id, can_access(user))
-    )
-    item = result.scalar_one_or_none()
-    if item is None:
+async def _load_item(
+    db: AsyncSession, user: User, item_id: uuid.UUID, *, min_role: str = "member"
+) -> DatasetItem:
+    row = (
+        await db.execute(
+            select(DatasetItem, OrganizationMember.role)
+            .join(Project, DatasetItem.project_id == Project.id)
+            .join(
+                OrganizationMember,
+                (OrganizationMember.organization_id == Project.organization_id)
+                & (OrganizationMember.user_id == user.id),
+            )
+            .where(DatasetItem.id == item_id)
+        )
+    ).first()
+    if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Dataset item not found")
+    item, role = row
+    if ROLE_RANK.get(role, 0) < ROLE_RANK[min_role]:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, f"This action requires the '{min_role}' role or higher"
+        )
     return item
 
 

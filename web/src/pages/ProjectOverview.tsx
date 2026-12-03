@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { AgentBreakdown } from "../components/AgentBreakdown";
 import {
   ActivityIcon,
+  BookmarkIcon,
   CheckCircleIcon,
   ChevronDownIcon,
   ClockIcon,
@@ -21,6 +22,7 @@ import {
   GhostButton,
   Menu,
   MenuItem,
+  PrimaryButton,
   SearchInput,
   Spinner,
   TextInput,
@@ -35,7 +37,7 @@ import {
 } from "../lib/format";
 import { subscribeLive } from "../lib/sse";
 import { windowDeltas } from "../lib/stats";
-import type { TraceSummary } from "../lib/types";
+import { canEditRole, type SavedView, type TraceSummary } from "../lib/types";
 
 const WINDOWS = [
   { hours: 24, label: "24h" },
@@ -98,7 +100,65 @@ export function ProjectOverviewPage() {
   const [hours, setHours] = useState(24);
   const [live, setLive] = useState(false);
   const [compareBase, setCompareBase] = useState<string | null>(null);
+  const [savingView, setSavingView] = useState(false);
+  const [viewName, setViewName] = useState("");
   const tableRef = useRef<HTMLDivElement>(null);
+
+  const projects = useQuery({ queryKey: ["projects"], queryFn: api.listProjects });
+  const currentProject = projects.data?.find((p) => p.id === projectId);
+  const canSaveViews = canEditRole(currentProject?.my_role);
+
+  const savedViews = useQuery({
+    queryKey: ["saved-views", projectId],
+    queryFn: () => api.listSavedViews(projectId!),
+    enabled: !!projectId,
+  });
+
+  const createView = useMutation({
+    mutationFn: () => {
+      const filters: Record<string, string> = {};
+      if (debouncedSearch.trim()) filters.q = debouncedSearch.trim();
+      if (statusFilter) filters.status = statusFilter;
+      if (environment.trim()) filters.environment = environment.trim();
+      if (userId.trim()) filters.user_id = userId.trim();
+      if (scoreName.trim()) filters.score_name = scoreName.trim();
+      if (scoreMin.trim()) filters.score_min = scoreMin.trim();
+      if (scoreMax.trim()) filters.score_max = scoreMax.trim();
+      return api.createSavedView(projectId!, { name: viewName.trim(), filters });
+    },
+    onSuccess: () => {
+      setViewName("");
+      setSavingView(false);
+      void queryClient.invalidateQueries({ queryKey: ["saved-views", projectId] });
+    },
+  });
+
+  const deleteView = useMutation({
+    mutationFn: (viewId: string) => api.deleteSavedView(projectId!, viewId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["saved-views", projectId] });
+    },
+  });
+
+  const applySavedView = (view: SavedView) => {
+    const f = view.filters ?? {};
+    setSearchInput(f.q ?? "");
+    setDebouncedSearch(f.q ?? "");
+    setStatusFilter(f.status ?? "");
+    setEnvironment(f.environment ?? "");
+    setUserId(f.user_id ?? "");
+    setScoreName(f.score_name ?? "");
+    setScoreMin(f.score_min ?? "");
+    setScoreMax(f.score_max ?? "");
+    if (f.environment || f.user_id || f.score_name || f.score_min || f.score_max) {
+      setShowFilters(true);
+    }
+    const next = new URLSearchParams();
+    for (const [k, v] of Object.entries(f)) {
+      if (v) next.set(k, v);
+    }
+    setParams(next, { replace: true });
+  };
 
   // Sync external URL ?q= changes (e.g. from TopBar search) into local input.
   useEffect(() => {
@@ -388,6 +448,84 @@ export function ProjectOverviewPage() {
           </button>
         )}
       </div>
+
+      {/* Saved Views bar */}
+      {((savedViews.data?.length ?? 0) > 0 || canSaveViews) && (
+        <div className="flex flex-wrap items-center gap-2 border-t border-hairline bg-surface-1/60 px-5 py-2 text-xs">
+          <span className="mono inline-flex items-center gap-1 text-[11px] text-ink-muted">
+            <BookmarkIcon size={12} />
+            Views:
+          </span>
+          {(savedViews.data ?? []).map((view) => (
+            <span
+              key={view.id}
+              className="mono inline-flex items-center gap-1 rounded-full border border-hairline bg-surface-2 px-2.5 py-0.5 text-[11px] text-ink-secondary"
+            >
+              <button
+                type="button"
+                onClick={() => applySavedView(view)}
+                className="hover:text-accent"
+              >
+                {view.name}
+              </button>
+              {canSaveViews && (
+                <button
+                  type="button"
+                  aria-label={`Delete view ${view.name}`}
+                  onClick={() => deleteView.mutate(view.id)}
+                  className="ml-0.5 text-ink-muted hover:text-critical"
+                >
+                  ×
+                </button>
+              )}
+            </span>
+          ))}
+          {canSaveViews &&
+            (savingView ? (
+              <form
+                className="inline-flex items-center gap-1.5"
+                onSubmit={(e: FormEvent) => {
+                  e.preventDefault();
+                  if (viewName.trim()) createView.mutate();
+                }}
+              >
+                <TextInput
+                  aria-label="Saved view name"
+                  value={viewName}
+                  onChange={(e) => setViewName(e.target.value)}
+                  placeholder="View name…"
+                  className="mono !w-36 !py-0.5 !text-xs"
+                  autoFocus
+                />
+                <PrimaryButton
+                  type="submit"
+                  disabled={createView.isPending || !viewName.trim()}
+                  className="!px-2 !py-0.5 text-xs"
+                >
+                  Save
+                </PrimaryButton>
+                <GhostButton
+                  type="button"
+                  onClick={() => {
+                    setSavingView(false);
+                    setViewName("");
+                  }}
+                  className="!px-2 !py-0.5 text-xs"
+                >
+                  Cancel
+                </GhostButton>
+              </form>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setSavingView(true)}
+                className="mono rounded-full border border-dashed border-hairline px-2.5 py-0.5 text-[11px] text-ink-muted hover:border-accent/60 hover:text-accent"
+              >
+                + Save view
+              </button>
+            ))}
+        </div>
+      )}
 
       {showFilters && (
         <div className="grid gap-2.5 border-t border-hairline bg-surface-2/30 px-5 py-3 sm:grid-cols-2 lg:grid-cols-5">

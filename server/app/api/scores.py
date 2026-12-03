@@ -6,12 +6,12 @@ from sqlalchemy import Integer, and_, case, cast, func, literal, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.access import can_access, load_trace
+from app.api.access import ROLE_RANK, load_trace, require_project_role
 from app.api.deps import get_current_user, get_owned_project, get_write_project
 from app.core.scores import NOT_EXPERIMENT, publish_score, upsert_score
 from app.core.timeutil import as_utc
 from app.db import get_db
-from app.models import Project, Score, ScoreConfig, Span, Trace, User, utcnow
+from app.models import OrganizationMember, Project, Score, ScoreConfig, Span, Trace, User, utcnow
 from app.schemas.scores import (
     ScoreConfigOut,
     ScoreConfigPut,
@@ -105,7 +105,7 @@ async def create_trace_score(
     db: AsyncSession = Depends(get_db),
 ) -> ScoreOut:
     """Annotate a trace (or one of its spans) by hand."""
-    trace = await load_trace(db, user, trace_pk, with_spans=False)
+    trace = await load_trace(db, user, trace_pk, with_spans=False, min_role="member")
     if payload.span_pk is not None:
         span = await db.get(Span, payload.span_pk)
         if span is None or span.trace_pk != trace.id:
@@ -131,14 +131,25 @@ async def delete_score(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> None:
-    result = await db.execute(
-        select(Score)
-        .join(Project, Score.project_id == Project.id)
-        .where(Score.id == score_id, can_access(user))
-    )
-    score = result.scalar_one_or_none()
-    if score is None:
+    row = (
+        await db.execute(
+            select(Score, OrganizationMember.role)
+            .join(Project, Score.project_id == Project.id)
+            .join(
+                OrganizationMember,
+                (OrganizationMember.organization_id == Project.organization_id)
+                & (OrganizationMember.user_id == user.id),
+            )
+            .where(Score.id == score_id)
+        )
+    ).first()
+    if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Score not found")
+    score, role = row
+    if ROLE_RANK.get(role, 0) < ROLE_RANK["member"]:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "This action requires the 'member' role or higher"
+        )
     await db.delete(score)
     await db.commit()
 
@@ -316,7 +327,7 @@ async def list_score_configs(
 @router.put("/api/projects/{project_id}/score-configs", response_model=ScoreConfigOut)
 async def put_score_config(
     payload: ScoreConfigPut,
-    project: Project = Depends(get_owned_project),
+    project: Project = Depends(require_project_role("admin")),
     db: AsyncSession = Depends(get_db),
 ) -> ScoreConfigOut:
     if payload.data_type == "categorical" and not payload.categories:
@@ -353,7 +364,7 @@ async def put_score_config(
 )
 async def delete_score_config(
     config_id: uuid.UUID,
-    project: Project = Depends(get_owned_project),
+    project: Project = Depends(require_project_role("admin")),
     db: AsyncSession = Depends(get_db),
 ) -> None:
     config = await db.get(ScoreConfig, config_id)

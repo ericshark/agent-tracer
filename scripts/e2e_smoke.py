@@ -1,4 +1,4 @@
-"""Headless Playwright E2E smoke test: boot -> seed -> login -> overview -> waterfall -> replay.
+"""Headless Playwright E2E smoke test covering full Phase 1–4 platform workflows.
 
 Expects an already-seeded API server and `vite preview` server running at
 `E2E_WEB_URL` (default http://127.0.0.1:4173) and `E2E_API_URL`
@@ -18,7 +18,7 @@ from playwright.sync_api import sync_playwright
 WEB_URL = os.environ.get("E2E_WEB_URL", "http://127.0.0.1:4173").rstrip("/")
 API_URL = os.environ.get("E2E_API_URL", "http://127.0.0.1:8000").rstrip("/")
 DEMO_EMAIL = os.environ.get("E2E_EMAIL", "demo@agenttracer.dev")
-DEMO_PASSWORD = os.environ.get("DEMO_PASSWORD", "demo-password")
+DEMO_PASSWORD = os.environ.get("E2E_PASSWORD", "demo-password")
 
 
 def _check_ready() -> None:
@@ -69,20 +69,34 @@ def run(screenshot_dir: Path | None = None) -> None:
         page.locator('input[type="password"]').fill(DEMO_PASSWORD)
         page.get_by_role("button", name="Sign in").click()
 
-        # 3. Projects -> Overview
+        # 3. Projects -> Overview + Saved Views
         page.wait_for_selector("text=Travel Concierge", timeout=15_000)
         page.get_by_text("Travel Concierge").first.click()
         page.wait_for_selector("table tbody tr", timeout=15_000)
         _assert_no_overflow(page, "overview-desktop")
+
+        # Save a view pill and delete it cleanly
+        page.get_by_role("button", name="+ Save view").click()
+        page.get_by_label("Saved view name").fill("E2E View")
+        page.get_by_role("button", name="Save", exact=True).click()
+        page.wait_for_selector("text=E2E View", timeout=10_000)
         if screenshot_dir is not None:
             page.screenshot(path=str(screenshot_dir / "overview-desktop.png"))
+        page.get_by_role("button", name="Delete view E2E View").click()
 
-        # 4. Trace waterfall -> pick an LLM span -> simulated replay
-        page.locator("table tbody tr a").first.click()
+        # 4. Global Span Search popover -> jump to trace span
+        page.get_by_role("button", name="Spans", exact=True).click()
+        span_input = page.get_by_label("Search spans")
+        span_input.fill("itinerary")
+        page.wait_for_selector('[aria-label="Span search results"] a', timeout=15_000)
+        page.locator('[aria-label="Span search results"] a').first.click()
         page.wait_for_selector('[role="tree"]', timeout=15_000)
         _assert_no_overflow(page, "trace-detail-desktop")
 
-        # Select an LLM span in the waterfall tree (one that enables the Replay tab)
+        trace_url = page.url.split("?")[0]
+        overview_url = trace_url.split("/traces/")[0]
+
+        # 5. Select an LLM span -> Single Replay & Side-by-Side Compare
         items = page.locator('[role="treeitem"]')
         count = items.count()
         assert count > 0, "Waterfall rendered no tree items"
@@ -93,20 +107,64 @@ def run(screenshot_dir: Path | None = None) -> None:
                 break
         assert replay_tab.is_visible(), "No replayable LLM span found in trace waterfall"
 
-        # Open Replay tab and trigger a simulated replay
         replay_tab.click()
         page.get_by_role("button", name="▶ Replay step").click()
         page.wait_for_selector("text=✓ completed", timeout=15_000)
+
+        page.get_by_role("tab", name="Side-by-side compare").click()
+        page.get_by_role("button", name="▶ Compare 2 models").click()
+        page.wait_for_selector("text=✓ ok", timeout=15_000)
         if screenshot_dir is not None:
-            page.screenshot(path=str(screenshot_dir / "trace-replay-desktop.png"))
+            page.screenshot(path=str(screenshot_dir / "trace-replay-compare-desktop.png"))
 
-        trace_url = page.url
-        overview_url = trace_url.split("/traces/")[0]
+        # 6. Sessions & Users -> Session Detail
+        sessions_url = f"{overview_url}/sessions"
+        page.goto(sessions_url, wait_until="domcontentloaded")
+        page.wait_for_selector("table tbody tr", timeout=15_000)
+        _assert_no_overflow(page, "sessions-desktop")
+        if screenshot_dir is not None:
+            page.screenshot(path=str(screenshot_dir / "sessions-desktop.png"))
+
+        page.get_by_role("tab", name="Users", exact=True).click()
+        page.wait_for_selector("table tbody tr", timeout=15_000)
+        _assert_no_overflow(page, "users-desktop")
+
+        page.get_by_role("tab", name="Sessions", exact=True).click()
+        page.wait_for_selector("table tbody tr a", timeout=15_000)
+        page.locator("table tbody tr a").first.click()
+        page.wait_for_selector("text=Inspect waterfall", timeout=15_000)
+        _assert_no_overflow(page, "session-detail-desktop")
+        if screenshot_dir is not None:
+            page.screenshot(path=str(screenshot_dir / "session-detail-desktop.png"))
+
+        # 7. Playground multi-model run
+        playground_url = f"{overview_url}/playground"
+        page.goto(playground_url, wait_until="domcontentloaded")
+        page.wait_for_selector("text=Model targets", timeout=15_000)
+        page.get_by_role("button", name="▶ Run across 2 models").click()
+        page.wait_for_selector("text=✓ ok", timeout=15_000)
+        _assert_no_overflow(page, "playground-desktop")
+        if screenshot_dir is not None:
+            page.screenshot(path=str(screenshot_dir / "playground-desktop.png"))
+
+        # 8. Evaluators -> Online Eval auto-run modal
+        evaluators_url = f"{overview_url}/evaluators"
+        page.goto(evaluators_url, wait_until="domcontentloaded")
+        page.wait_for_selector("text=Auto-run:", timeout=15_000)
+        page.locator("button", has_text="Auto-run:").first.click()
+        page.wait_for_selector("text=Save auto-run rule", timeout=10_000)
+        page.get_by_role("button", name="Save auto-run rule").click()
+        page.wait_for_selector("text=Auto-run: 100%", timeout=10_000)
+        _assert_no_overflow(page, "evaluators-desktop")
+        if screenshot_dir is not None:
+            page.screenshot(path=str(screenshot_dir / "evaluators-desktop.png"))
+
+        # 9. Settings -> Gemini option, Alerts UI, quickstart tabs
         settings_url = f"{overview_url}/settings"
-
-        # 5. Settings quickstart tabs (Python / TypeScript / OpenTelemetry)
         page.goto(settings_url, wait_until="domcontentloaded")
         page.wait_for_selector("text=Instrument your app", timeout=15_000)
+        page.wait_for_selector("text=Real-time webhook alerts", timeout=15_000)
+        assert "Google Gemini" in page.content()
         _assert_no_overflow(page, "settings-desktop")
         py_tab = page.get_by_role("tab", name="Python", exact=True)
         ts_tab = page.get_by_role("tab", name="TypeScript", exact=True)
@@ -116,31 +174,40 @@ def run(screenshot_dir: Path | None = None) -> None:
         ts_tab.click()
         assert ts_tab.get_attribute("aria-selected") == "true"
         assert "@agent-tracer/sdk" in page.locator('[role="tabpanel"]').inner_text()
-        if screenshot_dir is not None:
-            page.screenshot(path=str(screenshot_dir / "settings-desktop.png"))
         otel_tab.click()
         assert otel_tab.get_attribute("aria-selected") == "true"
         assert "http/protobuf" in page.locator('[role="tabpanel"]').inner_text()
+        if screenshot_dir is not None:
+            page.screenshot(path=str(screenshot_dir / "settings-desktop.png"))
 
-        # 6. Mobile viewport checks (390x844)
+        # 10. Team & Audit Log page
+        team_url = f"{overview_url}/team"
+        page.goto(team_url, wait_until="domcontentloaded")
+        page.wait_for_selector("text=Members", timeout=15_000)
+        page.wait_for_selector("text=Audit log", timeout=15_000)
+        page.get_by_placeholder("teammate@company.com").fill("new-member@example.com")
+        page.get_by_role("button", name="Create invite link").click()
+        page.wait_for_selector("table tbody td:has-text('org.invite_created')", timeout=15_000)
+        _assert_no_overflow(page, "team-desktop")
+        if screenshot_dir is not None:
+            page.screenshot(path=str(screenshot_dir / "team-desktop.png"))
+
+        # 11. Mobile viewport checks (390x844)
         page.set_viewport_size({"width": 390, "height": 844})
-        page.goto(overview_url, wait_until="domcontentloaded")
-        page.wait_for_selector("table tbody tr", timeout=15_000)
-        _assert_no_overflow(page, "overview-mobile")
-        if screenshot_dir is not None:
-            page.screenshot(path=str(screenshot_dir / "overview-mobile.png"))
-
-        page.goto(trace_url, wait_until="domcontentloaded")
-        page.wait_for_selector('[role="tree"]', timeout=15_000)
-        _assert_no_overflow(page, "trace-detail-mobile")
-        if screenshot_dir is not None:
-            page.screenshot(path=str(screenshot_dir / "trace-detail-mobile.png"))
-
-        page.goto(settings_url, wait_until="domcontentloaded")
-        page.wait_for_selector("text=Instrument your app", timeout=15_000)
-        _assert_no_overflow(page, "settings-mobile")
-        if screenshot_dir is not None:
-            page.screenshot(path=str(screenshot_dir / "settings-mobile.png"))
+        for label, url, wait_sel in (
+            ("overview-mobile", overview_url, "table tbody tr"),
+            ("sessions-mobile", sessions_url, "table tbody tr"),
+            ("playground-mobile", playground_url, "text=Model targets"),
+            ("trace-detail-mobile", trace_url, '[role="tree"]'),
+            ("evaluators-mobile", evaluators_url, "text=Auto-run:"),
+            ("settings-mobile", settings_url, "text=Real-time webhook alerts"),
+            ("team-mobile", team_url, "text=Audit log"),
+        ):
+            page.goto(url, wait_until="domcontentloaded")
+            page.wait_for_selector(wait_sel, timeout=15_000)
+            _assert_no_overflow(page, label)
+            if screenshot_dir is not None:
+                page.screenshot(path=str(screenshot_dir / f"{label}.png"))
 
         browser.close()
 

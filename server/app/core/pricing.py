@@ -48,12 +48,22 @@ BUILTIN_PRICES: dict[str, Price] = {
     "claude-haiku-5-5": Price(0.10, 0.50),
     "claude-haiku-4-5": Price(1.00, 5.00),
     # OpenAI
+    "gpt-5": Price(1.25, 10.00, cache_read=0.125, cache_write=1.25),
     "gpt-4o-mini": Price(0.15, 0.60, cache_read=0.075, cache_write=0.15),
     "gpt-4o": Price(2.50, 10.00, cache_read=1.25, cache_write=2.50),
+    "gpt-4.1-nano": Price(0.10, 0.40, cache_read=0.025, cache_write=0.10),
     "gpt-4.1-mini": Price(0.40, 1.60, cache_read=0.10, cache_write=0.40),
     "gpt-4.1": Price(2.00, 8.00, cache_read=0.50, cache_write=2.00),
+    "o4-mini": Price(1.10, 4.40, cache_read=0.275, cache_write=1.10),
     "o3-mini": Price(1.10, 4.40, cache_read=0.55, cache_write=1.10),
     "o3": Price(2.00, 8.00, cache_read=0.50, cache_write=2.00),
+    # Google Gemini
+    "gemini-2.5-pro": Price(1.25, 10.00, cache_read=0.3125),
+    "gemini-2.5-flash-lite": Price(0.075, 0.30, cache_read=0.01875),
+    "gemini-2.5-flash": Price(0.15, 0.60, cache_read=0.0375),
+    # DeepSeek
+    "deepseek-reasoner": Price(0.55, 2.19, cache_read=0.14),
+    "deepseek-chat": Price(0.27, 1.10, cache_read=0.07),
     # Meta (typical hosted pricing)
     "llama-3.3-70b": Price(0.60, 0.70),
     # Mistral
