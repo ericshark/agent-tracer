@@ -395,16 +395,26 @@ function ApiKeysSection({ projectId }: { projectId: string }) {
 
 /* ---------------------------------------------------------------- quickstart */
 
-function buildSnippets(origin: string) {
-  const sdk = `pip install -e sdk
+type QuickstartTab = "python" | "typescript" | "otel";
 
-# then, in your application:
+const QUICKSTART_TABS: Array<{ id: QuickstartTab; label: string }> = [
+  { id: "python", label: "Python" },
+  { id: "typescript", label: "TypeScript" },
+  { id: "otel", label: "OpenTelemetry" },
+];
+
+function buildSnippets(origin: string): Record<QuickstartTab, string> {
+  const python = `pip install -e sdk
+
+# Auto-instrument OpenAI / Anthropic / Google GenAI in one line:
 from agent_tracer import AgentTracer
 
 tracer = AgentTracer(
     api_key="at_…",                      # or AGENT_TRACER_API_KEY env var
     base_url="${origin}",   # or your API base URL if hosted separately
+    redact=True,                         # scrub API keys, Bearer tokens, emails, SSNs, cards
 )
+tracer.instrument_openai()               # also: instrument_anthropic(), instrument_google_genai()
 
 with tracer.trace("support-run", session_id="user-42"):
     with tracer.agent("router"):
@@ -416,34 +426,97 @@ with tracer.trace("support-run", session_id="user-42"):
         with tracer.tool("search", input={"q": "refund policy"}) as tool:
             tool.set_output(run_search())
 
-# or decorate existing functions:
+# Decorate sync, async, or streaming generator functions:
 @tracer.observe(kind="TOOL")
 def lookup_order(order_id: str): ...`;
 
-  const otel = `# Already using OpenTelemetry / OpenInference instrumentation?
-# Point your OTLP HTTP exporter at Agent Tracer (or your API base URL if hosted separately):
-OTEL_EXPORTER_OTLP_ENDPOINT=${origin}
-OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer at_…"`;
+  const typescript = `npm install @agent-tracer/sdk   # or workspace package in sdk-ts/
 
-  return { sdk, otel };
+import { AgentTracer } from "@agent-tracer/sdk";
+import OpenAI from "openai";
+
+const tracer = new AgentTracer({
+  apiKey: process.env.AGENT_TRACER_API_KEY,
+  baseUrl: "${origin}",
+  redact: true,
+});
+
+const openai = new OpenAI();
+tracer.instrumentOpenAI(openai); // also: tracer.instrumentAnthropic(anthropic)
+
+await tracer.trace("support-run", { sessionId: "user-42" }, async () => {
+  await tracer.agent("router", async () => {
+    const reply = await openai.chat.completions.create({
+      model: "gpt-4.1",
+      messages: [{ role: "user", content: "Summarize my invoice" }],
+    });
+    return reply;
+  });
+});
+
+await tracer.shutdown();`;
+
+  const otel = `# Standard OTLP/HTTP endpoint — accepts Protobuf (default) and JSON, with optional gzip:
+export OTEL_EXPORTER_OTLP_ENDPOINT=${origin}
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer at_…"
+export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf   # or http/json
+export OTEL_EXPORTER_OTLP_COMPRESSION=gzip
+
+# Automatically maps OTel GenAI (gen_ai.operation.name, gen_ai.usage.*, gen_ai.system),
+# OpenInference (openinference.span.kind, llm.*), and resource.attributes
+# (service.name, service.version, deployment.environment.name).`;
+
+  return { python, typescript, otel };
 }
 
 function QuickstartSection() {
   const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:8000";
-  const { sdk, otel } = buildSnippets(origin);
+  const snippets = buildSnippets(origin);
+  const [activeTab, setActiveTab] = useState<QuickstartTab>("python");
+  const currentSnippet = snippets[activeTab];
 
   return (
     <section className="card p-5">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <SectionTitle icon={<CodeIcon size={14} />}>Instrument your app</SectionTitle>
-        <CopyButton text={sdk} label="Copy snippet" />
+        <CopyButton text={currentSnippet} label="Copy snippet" />
       </div>
-      <pre className="mono panel-scroll mt-3 overflow-x-auto rounded-lg border border-hairline bg-page p-4 text-[12px] leading-relaxed text-ink-secondary">
-        {sdk}
-      </pre>
-      <pre className="mono panel-scroll mt-3 overflow-x-auto rounded-lg border border-hairline bg-page p-4 text-[12px] leading-relaxed text-ink-muted">
-        {otel}
-      </pre>
+      <div
+        role="tablist"
+        aria-label="SDK quickstart languages"
+        className="mt-3 flex flex-wrap items-center gap-1 border-b border-hairline pb-2"
+      >
+        {QUICKSTART_TABS.map((tab) => {
+          const selected = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              id={`quickstart-tab-${tab.id}`}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              aria-controls={`quickstart-panel-${tab.id}`}
+              onClick={() => setActiveTab(tab.id)}
+              className={`mono rounded-md px-2.5 py-1 text-xs transition-colors ${
+                selected
+                  ? "bg-accent/15 text-ink ring-1 ring-accent/40"
+                  : "text-ink-muted hover:bg-surface-2 hover:text-ink"
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+      <div
+        id={`quickstart-panel-${activeTab}`}
+        role="tabpanel"
+        aria-labelledby={`quickstart-tab-${activeTab}`}
+      >
+        <pre className="mono panel-scroll mt-3 overflow-x-auto rounded-lg border border-hairline bg-page p-4 text-[12px] leading-relaxed text-ink-secondary">
+          {currentSnippet}
+        </pre>
+      </div>
     </section>
   );
 }

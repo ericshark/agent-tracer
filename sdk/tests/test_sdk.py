@@ -283,3 +283,78 @@ def test_tracer_context_manager_calls_shutdown():
         with tracer.span("inside"):
             pass
     assert shutdown_called is True
+
+
+def test_observe_sync_generator_streams_ttft_and_closes_on_finish(tracer_and_exporter):
+    tracer, exporter = tracer_and_exporter
+
+    @tracer.observe(kind="LLM", name="stream-chat")
+    def generate(prompt: str):
+        yield "hello "
+        yield prompt
+
+    gen = generate("world")
+    # Span is not finished while iterating
+    first = next(gen)
+    assert first == "hello "
+    assert exporter.completed_spans() == []
+    rest = list(gen)
+    assert rest == ["world"]
+
+    span = exporter.completed_spans()[0]
+    assert span["name"] == "stream-chat"
+    assert span["kind"] == "LLM"
+    assert span["input"] == {"prompt": "world"}
+    assert span["output"] == "hello world"
+    assert span["ttft_ms"] is not None and span["ttft_ms"] >= 0
+    assert span["status"] == "ok"
+
+
+def test_observe_async_generator_streams_and_captures_errors(tracer_and_exporter):
+    tracer, exporter = tracer_and_exporter
+
+    @tracer.observe(kind="LLM")
+    async def astream(n: int):
+        for i in range(n):
+            await asyncio.sleep(0)
+            yield f"tok{i}-"
+
+    @tracer.observe(kind="LLM")
+    async def afailing():
+        yield "partial"
+        raise ValueError("stream broke")
+
+    async def run():
+        out = [chunk async for chunk in astream(3)]
+        assert out == ["tok0-", "tok1-", "tok2-"]
+        with pytest.raises(ValueError, match="stream broke"):
+            async for _ in afailing():
+                pass
+
+    asyncio.run(run())
+    ok_span, err_span = exporter.completed_spans()
+    assert ok_span["output"] == "tok0-tok1-tok2-"
+    assert ok_span["ttft_ms"] is not None
+    assert err_span["status"] == "error"
+    assert err_span["error"]["type"] == "ValueError"
+    assert err_span["output"] == "partial"
+
+
+def test_observe_generator_early_break_closes_cleanly_and_bounds_output(tracer_and_exporter):
+    tracer, exporter = tracer_and_exporter
+
+    @tracer.observe(kind="CHAIN")
+    def big_stream():
+        for _ in range(100):
+            yield "x" * 2000
+
+    out = []
+    for chunk in big_stream():
+        out.append(chunk)
+        if len(out) == 40:
+            break
+
+    span = exporter.completed_spans()[0]
+    assert span["status"] == "ok"
+    assert span["output"]["_truncated"] is True
+    assert span["ttft_ms"] is not None

@@ -18,22 +18,38 @@ from .client import AgentTracer, current_span, current_trace
 from .datasets import Dataset, DatasetItem
 from .experiments import ExperimentResult, evaluator
 from .ids import new_span_id, new_trace_id
+from .instrument import (
+    AgentTracerCallbackHandler,
+    InstrumentationHandle,
+    instrument_anthropic,
+    instrument_google_genai,
+    instrument_mcp_tool,
+    instrument_openai,
+)
+from .redact import default_redactor
 from .spans import SpanHandle, TraceHandle
 
 __version__ = "0.1.0"
 
 __all__ = [
     "AgentTracer",
+    "AgentTracerCallbackHandler",
     "ApiError",
     "Dataset",
     "DatasetItem",
     "ExperimentResult",
+    "InstrumentationHandle",
     "SpanHandle",
     "TraceHandle",
     "__version__",
     "current_span",
     "current_trace",
+    "default_redactor",
     "evaluator",
+    "instrument_anthropic",
+    "instrument_google_genai",
+    "instrument_mcp_tool",
+    "instrument_openai",
     "new_span_id",
     "new_trace_id",
 ]

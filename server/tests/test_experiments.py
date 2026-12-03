@@ -308,6 +308,44 @@ async def test_compare_reports_regressions_against_baseline(user_client, project
     one = await client.get(f"/api/experiments/compare?ids={base}", headers=headers)
     assert one.status_code == 400
 
+    # SDK-authenticated /v1/experiments/compare shares the same logic & project isolation.
+    v1_res = await client.get(
+        f"/v1/experiments/compare?ids={base},{worse}", headers=key_auth(api_key)
+    )
+    assert v1_res.status_code == 200, v1_res.text
+    v1_data = v1_res.json()
+    assert v1_data["baseline_id"] == base
+    assert v1_data["scores"]["exact"][1]["delta"] == -0.5
+
+    # Ingest-only API key cannot read comparisons (403).
+    ingest_only = (
+        await client.post(
+            f"/api/projects/{project['id']}/api-keys",
+            json={"name": "ingest-only", "scopes": ["ingest"]},
+            headers=headers,
+        )
+    ).json()["key"]
+    forbidden = await client.get(
+        f"/v1/experiments/compare?ids={base},{worse}", headers=key_auth(ingest_only)
+    )
+    assert forbidden.status_code == 403
+
+    # Cross-project experiment IDs are isolated (404).
+    other_project = (
+        await client.post("/api/projects", json={"name": "Other"}, headers=headers)
+    ).json()
+    other_key = (
+        await client.post(
+            f"/api/projects/{other_project['id']}/api-keys",
+            json={"name": "other-read", "scopes": ["read", "write"]},
+            headers=headers,
+        )
+    ).json()["key"]
+    isolated = await client.get(
+        f"/v1/experiments/compare?ids={base},{worse}", headers=key_auth(other_key)
+    )
+    assert isolated.status_code == 404
+
 
 async def test_evaluate_and_dry_run_on_recorded_trace(user_client, project, api_key):
     client, headers, _ = user_client

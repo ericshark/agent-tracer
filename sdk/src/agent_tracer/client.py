@@ -6,6 +6,7 @@ import functools
 import inspect
 import logging
 import os
+import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -14,7 +15,8 @@ from .api import ApiClient
 from .datasets import DatasetsClient
 from .exporter import BatchExporter, ExporterLike, NoopExporter
 from .ids import new_span_id, new_trace_id
-from .serialize import safe_json
+from .redact import default_redactor
+from .serialize import MAX_VALUE_BYTES, safe_json
 from .spans import SpanHandle, TraceHandle
 
 logger = logging.getLogger("agent_tracer")
@@ -54,11 +56,21 @@ class AgentTracer:
         environment: str | None = None,
         release: str | None = None,
         ui_base_url: str | None = None,
+        redact: Callable[[Any], Any] | bool | None = None,
     ) -> None:
         # Stamped on every trace unless overridden per trace.
         self.environment = environment or os.environ.get("AGENT_TRACER_ENVIRONMENT")
         self.release = release or os.environ.get("AGENT_TRACER_RELEASE")
         self.ui_base_url = ui_base_url or os.environ.get("AGENT_TRACER_UI_URL")
+        if redact is True:
+            self._redactor: Callable[[Any], Any] | None = default_redactor
+        elif callable(redact):
+            self._redactor = redact
+        elif redact in (None, False):
+            self._redactor = None
+        else:
+            raise TypeError("redact must be a bool, callable, or None")
+        self._instrumentations: list[Any] = []
         api_key = api_key or os.environ.get("AGENT_TRACER_API_KEY")
         base_url = (
             base_url
@@ -77,6 +89,13 @@ class AgentTracer:
                 "agent-tracer: no API key configured (AGENT_TRACER_API_KEY) — tracing disabled"
             )
             self._exporter = NoopExporter()
+
+    def _prepare_value(self, value: Any) -> Any:
+        prepared = safe_json(value)
+        if self._redactor is None or prepared is None:
+            return prepared
+        redacted = self._redactor(prepared)
+        return safe_json(redacted)
 
     # ---------------------------------------------------------------- traces
 
@@ -248,6 +267,72 @@ class AgentTracer:
                 except (TypeError, ValueError):
                     return None
 
+            if inspect.isasyncgenfunction(func):
+
+                @functools.wraps(func)
+                async def async_gen_wrapper(*args: Any, **kwargs: Any) -> Any:
+                    span_cm = self.span(span_name, kind=kind, input=build_input(args, kwargs))
+                    span = span_cm.__enter__()
+                    chunks: list[Any] = []
+                    approx_chars = 0
+                    all_strings = True
+                    truncated = False
+                    exc_info: tuple[Any, Any, Any] = (None, None, None)
+                    try:
+                        async for chunk in func(*args, **kwargs):
+                            span.mark_first_token()
+                            if capture_result and not truncated:
+                                approx_chars, all_strings, truncated = _accumulate_chunk(
+                                    chunks, chunk, approx_chars, all_strings
+                                )
+                            yield chunk
+                    except GeneratorExit:
+                        raise
+                    except BaseException:
+                        exc_info = sys.exc_info()
+                        raise
+                    finally:
+                        if capture_result and (chunks or truncated):
+                            span.set_output(
+                                _finalize_stream_output(chunks, all_strings, truncated)
+                            )
+                        span_cm.__exit__(*exc_info)
+
+                return async_gen_wrapper
+
+            if inspect.isgeneratorfunction(func):
+
+                @functools.wraps(func)
+                def sync_gen_wrapper(*args: Any, **kwargs: Any) -> Any:
+                    span_cm = self.span(span_name, kind=kind, input=build_input(args, kwargs))
+                    span = span_cm.__enter__()
+                    chunks: list[Any] = []
+                    approx_chars = 0
+                    all_strings = True
+                    truncated = False
+                    exc_info: tuple[Any, Any, Any] = (None, None, None)
+                    try:
+                        for chunk in func(*args, **kwargs):
+                            span.mark_first_token()
+                            if capture_result and not truncated:
+                                approx_chars, all_strings, truncated = _accumulate_chunk(
+                                    chunks, chunk, approx_chars, all_strings
+                                )
+                            yield chunk
+                    except GeneratorExit:
+                        raise
+                    except BaseException:
+                        exc_info = sys.exc_info()
+                        raise
+                    finally:
+                        if capture_result and (chunks or truncated):
+                            span.set_output(
+                                _finalize_stream_output(chunks, all_strings, truncated)
+                            )
+                        span_cm.__exit__(*exc_info)
+
+                return sync_gen_wrapper
+
             if inspect.iscoroutinefunction(func):
 
                 @functools.wraps(func)
@@ -309,12 +394,50 @@ class AgentTracer:
         if span_id is not None:
             payload["span_id"] = span_id
         if comment is not None:
-            payload["comment"] = comment
+            redacted_comment = self._prepare_value(comment)
+            payload["comment"] = (
+                redacted_comment if isinstance(redacted_comment, str) else str(redacted_comment)
+            )
         if metadata is not None:
-            payload["metadata"] = safe_json(metadata)
+            payload["metadata"] = self._prepare_value(metadata)
         if external_id is not None:
             payload["external_id"] = external_id
         self._exporter.enqueue_score(payload)
+
+    # ------------------------------------------------------- instrumentation
+
+    def instrument_openai(self, client: Any = None) -> Any:
+        """Auto-instrument OpenAI `chat.completions.create` and `responses.create`."""
+        from .instrument.openai import instrument_openai
+
+        handle = instrument_openai(self, client=client)
+        self._instrumentations.append(handle)
+        return handle
+
+    def instrument_anthropic(self, client: Any = None) -> Any:
+        """Auto-instrument Anthropic `messages.create` and `messages.stream`."""
+        from .instrument.anthropic import instrument_anthropic
+
+        handle = instrument_anthropic(self, client=client)
+        self._instrumentations.append(handle)
+        return handle
+
+    def instrument_google_genai(self, client: Any = None) -> Any:
+        """Auto-instrument Google GenAI `models.generate_content[_stream]`."""
+        from .instrument.google_genai import instrument_google_genai
+
+        handle = instrument_google_genai(self, client=client)
+        self._instrumentations.append(handle)
+        return handle
+
+    def uninstrument(self) -> None:
+        """Restore all auto-instrumentors registered on this tracer."""
+        while self._instrumentations:
+            handle = self._instrumentations.pop()
+            try:
+                handle.uninstrument()
+            except Exception:
+                pass
 
     # ----------------------------------------------------------- experiments
 
@@ -363,6 +486,44 @@ class AgentTracer:
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         self.shutdown()
+
+
+_MAX_STREAM_CHUNKS = 2000
+
+
+def _accumulate_chunk(
+    chunks: list[Any], chunk: Any, approx_chars: int, all_strings: bool
+) -> tuple[int, bool, bool]:
+    """Bounded chunk accumulator for streaming `@observe` generators."""
+    if isinstance(chunk, str):
+        remaining = MAX_VALUE_BYTES - approx_chars
+        if remaining <= 0:
+            return approx_chars, all_strings, True
+        if len(chunk) > remaining:
+            chunks.append(chunk[:remaining])
+            return MAX_VALUE_BYTES, all_strings, True
+        chunks.append(chunk)
+        return approx_chars + len(chunk), all_strings, False
+
+    all_strings = False
+    if len(chunks) >= _MAX_STREAM_CHUNKS:
+        return approx_chars, all_strings, True
+    est = len(repr(chunk))
+    if approx_chars + est > MAX_VALUE_BYTES:
+        return approx_chars, all_strings, True
+    chunks.append(chunk)
+    return approx_chars + est, all_strings, False
+
+
+def _finalize_stream_output(chunks: list[Any], all_strings: bool, truncated: bool) -> Any:
+    if all_strings:
+        joined = "".join(chunks)
+        if truncated:
+            return {"_truncated": True, "preview": joined[:MAX_VALUE_BYTES]}
+        return joined
+    if truncated:
+        return {"_truncated": True, "chunks": chunks}
+    return chunks
 
 
 def current_span() -> SpanHandle | None:

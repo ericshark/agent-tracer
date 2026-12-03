@@ -1,24 +1,36 @@
-"""OTLP/HTTP JSON → native span translation.
+"""OTLP/HTTP JSON & Protobuf → native trace/span translation.
 
-Lets existing OpenTelemetry-instrumented apps (e.g. via OpenInference
-instrumentors) point their OTLP HTTP exporter at Agent Tracer:
+Lets existing OpenTelemetry-instrumented apps (e.g. via OpenInference or
+OpenTelemetry GenAI semantic conventions) point their OTLP HTTP exporter at
+Agent Tracer:
 
     OTEL_EXPORTER_OTLP_ENDPOINT=https://tracer.example.com
     (the exporter appends /v1/traces)
 
-We map the OTLP proto-JSON shape (resourceSpans → scopeSpans → spans, with
-attributes as {key, value:{stringValue|intValue|…}} pairs) and translate
-OpenInference semantic conventions into native fields.
+Supports both ``application/json`` and ``application/x-protobuf`` payloads.
 """
 
+import base64
+import binascii
 import json
 import logging
+import re
 from datetime import UTC, datetime
 from typing import Any
 
-from app.schemas.ingest import SpanErrorIn, SpanIn
+from google.protobuf.json_format import MessageToDict
+from google.protobuf.message import DecodeError
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+    ExportTraceServiceRequest,
+    ExportTraceServiceResponse,
+)
+
+from app.schemas.ingest import SpanErrorIn, SpanIn, TraceIn
 
 logger = logging.getLogger(__name__)
+
+_TRACE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+_SPAN_ID_RE = re.compile(r"^[0-9a-f]{16}$")
 
 # OpenInference span kinds → native kinds
 _OI_KIND_MAP = {
@@ -32,6 +44,47 @@ _OI_KIND_MAP = {
     "RERANKER": "RETRIEVER",
     "EVALUATOR": "GUARDRAIL",
 }
+
+# OpenTelemetry GenAI semantic convention `gen_ai.operation.name` → native kinds
+_GEN_AI_OP_MAP = {
+    "chat": "LLM",
+    "text_completion": "LLM",
+    "execute_tool": "TOOL",
+    "embeddings": "EMBEDDING",
+    "invoke_agent": "AGENT",
+}
+
+
+def _b64_id_to_hex(raw_value: Any) -> str:
+    """Convert protobuf `MessageToDict` base64-encoded bytes IDs to lowercase hex."""
+    if not isinstance(raw_value, str) or not raw_value:
+        return ""
+    try:
+        return base64.b64decode(raw_value, validate=True).hex()
+    except (binascii.Error, ValueError):
+        return raw_value
+
+
+def decode_otlp_protobuf(raw_bytes: bytes) -> dict[str, Any]:
+    """Decode binary OTLP `ExportTraceServiceRequest` into a JSON-compatible dict."""
+    req = ExportTraceServiceRequest()
+    try:
+        req.ParseFromString(raw_bytes)
+    except DecodeError as exc:
+        raise ValueError("Invalid OTLP protobuf body") from exc
+    payload = MessageToDict(req, preserving_proto_field_name=False)
+    for resource_spans in payload.get("resourceSpans", []):
+        for scope_spans in resource_spans.get("scopeSpans", []):
+            for span in scope_spans.get("spans", []):
+                for field in ("traceId", "spanId", "parentSpanId"):
+                    if field in span:
+                        span[field] = _b64_id_to_hex(span[field])
+    return payload
+
+
+def encode_otlp_protobuf_response() -> bytes:
+    """Serialize an empty OTLP `ExportTraceServiceResponse`."""
+    return ExportTraceServiceResponse().SerializeToString()
 
 
 def _anyvalue(value: dict[str, Any]) -> Any:
@@ -86,31 +139,76 @@ def _maybe_json(value: Any, mime: str | None) -> Any:
 
 def _int_attr(attrs: dict[str, Any], key: str) -> int | None:
     v = attrs.get(key)
-    if v is None:
+    if v is None or isinstance(v, bool):
         return None
     try:
-        return int(v)
+        parsed = int(v)
     except (TypeError, ValueError):
         return None
+    return parsed if parsed >= 0 else None
+
+
+def _first_int_attr(attrs: dict[str, Any], *keys: str) -> int | None:
+    for key in keys:
+        val = _int_attr(attrs, key)
+        if val is not None:
+            return val
+    return None
+
+
+def otlp_to_traces_and_spans(payload: dict[str, Any]) -> tuple[list[TraceIn], list[SpanIn]]:
+    """Translate an OTLP ExportTraceServiceRequest dict into synthesized traces + spans."""
+    traces_by_id: dict[str, TraceIn] = {}
+    spans: list[SpanIn] = []
+    for resource_spans in payload.get("resourceSpans", []):
+        resource_attrs = _attributes((resource_spans.get("resource") or {}).get("attributes"))
+        release_val = resource_attrs.get("service.version")
+        env_val = resource_attrs.get("deployment.environment.name") or resource_attrs.get(
+            "deployment.environment"
+        )
+        resource_meta = {
+            k: v
+            for k, v in resource_attrs.items()
+            if k not in ("service.version", "deployment.environment", "deployment.environment.name")
+            and v is not None
+        }
+        has_trace_meta = bool(release_val or env_val or resource_meta)
+
+        for scope_spans in resource_spans.get("scopeSpans", []):
+            for raw in scope_spans.get("spans", []):
+                span = _translate_span(raw)
+                if span is None:
+                    continue
+                spans.append(span)
+                if has_trace_meta and span.trace_id not in traces_by_id:
+                    traces_by_id[span.trace_id] = TraceIn(
+                        trace_id=span.trace_id,
+                        release=str(release_val)[:128] if release_val is not None else None,
+                        environment=str(env_val)[:64] if env_val is not None else None,
+                        metadata=resource_meta or None,
+                    )
+    return list(traces_by_id.values()), spans
 
 
 def otlp_to_spans(payload: dict[str, Any]) -> list[SpanIn]:
     """Translate an OTLP ExportTraceServiceRequest (JSON) into native spans."""
-    spans: list[SpanIn] = []
-    for resource_spans in payload.get("resourceSpans", []):
-        for scope_spans in resource_spans.get("scopeSpans", []):
-            for raw in scope_spans.get("spans", []):
-                span = _translate_span(raw)
-                if span is not None:
-                    spans.append(span)
+    _, spans = otlp_to_traces_and_spans(payload)
     return spans
 
 
 def _translate_span(raw: dict[str, Any]) -> SpanIn | None:
     trace_id = str(raw.get("traceId", "")).lower()
     span_id = str(raw.get("spanId", "")).lower()
-    if len(trace_id) != 32 or len(span_id) != 16:
+    if not _TRACE_ID_RE.match(trace_id) or not _SPAN_ID_RE.match(span_id):
         logger.warning("Skipping OTLP span with malformed ids: %s/%s", trace_id, span_id)
+        return None
+
+    parent_raw = str(raw.get("parentSpanId", "") or "").lower()
+    parent: str | None = parent_raw or None
+    if parent is not None and not _SPAN_ID_RE.match(parent):
+        logger.warning(
+            "Skipping OTLP span %s with malformed parentSpanId: %s", span_id, parent
+        )
         return None
 
     attrs = _attributes(raw.get("attributes"))
@@ -121,6 +219,9 @@ def _translate_span(raw: dict[str, Any]) -> SpanIn | None:
 
     oi_kind = str(attrs.pop("openinference.span.kind", "") or "").upper()
     kind = _OI_KIND_MAP.get(oi_kind, "UNKNOWN")
+    if kind == "UNKNOWN":
+        gen_ai_op = str(attrs.get("gen_ai.operation.name") or "").lower()
+        kind = _GEN_AI_OP_MAP.get(gen_ai_op, "UNKNOWN")
 
     status_obj = raw.get("status") or {}
     status_code = status_obj.get("code")
@@ -132,12 +233,24 @@ def _translate_span(raw: dict[str, Any]) -> SpanIn | None:
         attrs.pop("output.value", None), attrs.pop("output.mime_type", None)
     )
 
-    model = attrs.pop("llm.model_name", None) or attrs.pop("gen_ai.request.model", None)
-    input_tokens = _int_attr(attrs, "llm.token_count.prompt") or _int_attr(
-        attrs, "gen_ai.usage.input_tokens"
+    model = (
+        attrs.pop("llm.model_name", None)
+        or attrs.pop("gen_ai.request.model", None)
+        or attrs.pop("gen_ai.response.model", None)
     )
-    output_tokens = _int_attr(attrs, "llm.token_count.completion") or _int_attr(
-        attrs, "gen_ai.usage.output_tokens"
+    input_tokens = _first_int_attr(attrs, "llm.token_count.prompt", "gen_ai.usage.input_tokens")
+    output_tokens = _first_int_attr(
+        attrs, "llm.token_count.completion", "gen_ai.usage.output_tokens"
+    )
+    cache_read_tokens = _first_int_attr(
+        attrs,
+        "gen_ai.usage.cache_read_input_tokens",
+        "llm.token_count.prompt_details.cache_read",
+    )
+    cache_creation_tokens = _first_int_attr(
+        attrs,
+        "gen_ai.usage.cache_creation_input_tokens",
+        "llm.token_count.prompt_details.cache_write",
     )
 
     error: SpanErrorIn | None = None
@@ -159,8 +272,6 @@ def _translate_span(raw: dict[str, Any]) -> SpanIn | None:
     if is_error and error is None:
         error = SpanErrorIn(type="Error", message=status_obj.get("message"))
 
-    parent = str(raw.get("parentSpanId", "") or "").lower() or None
-
     return SpanIn(
         trace_id=trace_id,
         span_id=span_id,
@@ -177,5 +288,7 @@ def _translate_span(raw: dict[str, Any]) -> SpanIn | None:
         model=str(model)[:128] if model else None,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
+        cache_read_tokens=cache_read_tokens,
+        cache_creation_tokens=cache_creation_tokens,
         error=error,
     )

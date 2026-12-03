@@ -149,15 +149,16 @@ def _experiment_url(api: Any, tracer: Any, experiment_id: str, ui_base_url: str 
 
 
 def _build_upload_payload(
-    items: list[DatasetItem], results: list[ItemResult]
+    tracer: Any, items: list[DatasetItem], results: list[ItemResult]
 ) -> list[dict[str, Any]]:
+    prepare = getattr(tracer, "_prepare_value", safe_json)
     return [
         {
             "dataset_item_id": item.id or None,
-            "input": safe_json(result.input),
-            "expected_output": safe_json(result.expected_output),
-            "output": result.output,
-            "error": result.error,
+            "input": prepare(result.input),
+            "expected_output": prepare(result.expected_output),
+            "output": prepare(result.output),
+            "error": prepare(result.error) if result.error is not None else None,
             "trace_id": result.trace_id,
             "latency_ms": result.latency_ms,
             "scores": [{k: v for k, v in s.items() if v is not None} for s in result.scores],
@@ -243,7 +244,7 @@ def run_experiment(
 
     # Traces must be on the server before trajectory evaluators look for them.
     tracer.flush()
-    payload = _build_upload_payload(items, results)
+    payload = _build_upload_payload(tracer, items, results)
     for start in range(0, len(payload), _UPLOAD_BATCH):
         api.post(
             f"/v1/experiments/{experiment_id}/items",
@@ -379,7 +380,7 @@ async def async_run_experiment(
     results = list(await asyncio.gather(*(run_one(item) for item in items)))
 
     await asyncio.to_thread(tracer.flush)
-    payload = _build_upload_payload(items, results)
+    payload = _build_upload_payload(tracer, items, results)
     for start in range(0, len(payload), _UPLOAD_BATCH):
         await asyncio.to_thread(
             api.post,

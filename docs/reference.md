@@ -152,12 +152,30 @@ with tracer.llm(model=model_name, messages=messages) as llm:
     )
 ```
 
-The decorator form wraps existing synchronous or asynchronous functions:
+The decorator form wraps synchronous, asynchronous, and streaming generator functions (`yield` / `async yield` keeps the span open across chunks and records TTFT automatically on the first yielded chunk):
 
 ```python
 @tracer.observe(kind="TOOL")
 def lookup_order(order_id: str):
     return orders[order_id]  # Your application's order store.
+```
+
+**Client-side PII & secret redaction:** pass `redact=True` to `AgentTracer(...)` to scrub Bearer tokens, API keys (`sk-…`, `sk-ant-…`, `at_…`, AWS `AKIA…`), email addresses, SSNs, and Luhn-valid credit card numbers before payloads leave the host process. Pass any custom `Callable[[Any], Any]` to apply your own redaction rules.
+
+**One-line auto-instrumentation:** all provider instrumentors use lazy imports (keeping `httpx` as the only hard dependency), are idempotent, and return a handle with `.uninstrument()`:
+
+```python
+tracer.instrument_openai()              # chat.completions.create & responses.create (sync/async/stream)
+tracer.instrument_anthropic()           # messages.create & messages.stream (sync/async)
+tracer.instrument_google_genai()        # models.generate_content[_stream] (sync/async)
+
+# LangChain / LangGraph callbacks and MCP tools:
+from agent_tracer import AgentTracerCallbackHandler, instrument_mcp_tool
+
+handler = AgentTracerCallbackHandler(tracer)
+
+@instrument_mcp_tool(tracer)
+async def fetch_ticket(ticket_id: str): ...
 ```
 
 Spans record exceptions automatically (type, message, stack trace), mark the span
@@ -280,21 +298,40 @@ curl -X POST http://localhost:8001/v1/ingest \
                   "input": {"question": "hi"}, "output": {"answer": "hello"}}]}'
 ```
 
+### CI/CD evaluation gate CLI & GitHub Action
+
+Run experiments and enforce quality gates in CI using the `agent-tracer eval` CLI (comparing against a baseline via `GET /v1/experiments/compare`):
+
+```bash
+agent-tracer eval \
+  --module my_agent.app:run \
+  --dataset billing-questions \
+  --name pr-142 \
+  --server-evaluators correctness \
+  --baseline <baseline-experiment-id> \
+  --min-score correctness=0.85 \
+  --fail-on-regression \
+  --markdown-out eval-report.md
+```
+
+Exits `1` when any score drops below `--min-score` or shows a statistically significant regression against `--baseline` (95% bootstrap CI upper bound `< 0`). A reusable composite GitHub Action is included at `.github/actions/eval-gate/action.yml` to write the Markdown table to `$GITHUB_STEP_SUMMARY` and optionally comment on pull requests via `gh`.
+
+### TypeScript / JavaScript SDK (`@agent-tracer/sdk`)
+
+`sdk-ts/` provides a zero-dependency TypeScript/JavaScript SDK with dual ESM + CommonJS exports, Node `AsyncLocalStorage` context propagation (with browser/Edge fallback), `BatchExporter` chunking & `429` retry handling, client-side PII redaction, datasets/experiments, and `instrumentOpenAI` / `instrumentAnthropic` helpers. See [`sdk-ts/README.md`](../sdk-ts/README.md).
+
 ### OpenTelemetry / OpenInference apps
 
-Point an [OpenInference](https://github.com/Arize-ai/openinference) or other
-OTLP/HTTP JSON exporter at Agent Tracer — the default exporter path
-(`<endpoint>/v1/traces`) is served natively:
+Point an [OpenInference](https://github.com/Arize-ai/openinference) or standard OpenTelemetry GenAI OTLP/HTTP exporter at Agent Tracer — `<endpoint>/v1/traces` natively supports both `application/x-protobuf` and `application/json` with optional `Content-Encoding: gzip` (decompressed size bounded by `MAX_INGEST_BODY_BYTES`):
 
 ```bash
 export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:8001
 export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer at_…"
-export OTEL_EXPORTER_OTLP_PROTOCOL=http/json
+export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf   # or http/json
+export OTEL_EXPORTER_OTLP_COMPRESSION=gzip
 ```
 
-`openinference.span.kind`, `llm.model_name`, `llm.token_count.*`,
-`gen_ai.usage.*`, `input.value` / `output.value`, and exception events are all
-mapped onto native fields.
+`openinference.span.kind`, `gen_ai.operation.name` (`chat`, `text_completion`, `execute_tool`, `embeddings`, `invoke_agent`), `gen_ai.system`, `llm.model_name` / `gen_ai.request.model`, `llm.token_count.*`, `gen_ai.usage.*` (including `cache_read_input_tokens` and `cache_creation_input_tokens`), `resource.attributes` (`service.name`, `service.version`, `deployment.environment[.name]`), `input.value` / `output.value`, and exception events are mapped onto native trace and span fields.
 
 ## Running the tests
 

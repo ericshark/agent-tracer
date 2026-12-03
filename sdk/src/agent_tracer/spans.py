@@ -38,9 +38,9 @@ class SpanHandle:
         self.started_at = _now_iso()
         self.ended_at: str | None = None
         self.status = "running"
-        self.input = safe_json(input)
+        self.input = self._prepare(input)
         self.output: Any = None
-        self.attributes: dict[str, Any] = dict(attributes or {})
+        self.attributes: dict[str, Any] = self._prepare_dict(attributes)
         self.events: list[dict[str, Any]] = []
         self.model = model
         self.input_tokens: int | None = None
@@ -54,18 +54,30 @@ class SpanHandle:
         self.error: dict[str, Any] | None = None
         self._finished = False
 
+    def _prepare(self, value: Any) -> Any:
+        prepare = getattr(self._tracer, "_prepare_value", None)
+        if prepare is not None:
+            return prepare(value)
+        return safe_json(value)
+
+    def _prepare_dict(self, value: dict[str, Any] | None) -> dict[str, Any]:
+        if not value:
+            return {}
+        prepared = self._prepare(dict(value))
+        return prepared if isinstance(prepared, dict) else {"value": prepared}
+
     # ------------------------------------------------------------- mutators
 
     def set_input(self, value: Any) -> SpanHandle:
-        self.input = safe_json(value)
+        self.input = self._prepare(value)
         return self
 
     def set_output(self, value: Any) -> SpanHandle:
-        self.output = safe_json(value)
+        self.output = self._prepare(value)
         return self
 
     def set_attribute(self, key: str, value: Any) -> SpanHandle:
-        self.attributes[key] = safe_json(value)
+        self.attributes[key] = self._prepare(value)
         return self
 
     def set_model(self, model: str) -> SpanHandle:
@@ -125,18 +137,26 @@ class SpanHandle:
 
     def add_event(self, name: str, attributes: dict[str, Any] | None = None) -> SpanHandle:
         self.events.append(
-            {"name": name, "timestamp": _now_iso(), "attributes": safe_json(attributes) or {}}
+            {
+                "name": name,
+                "timestamp": _now_iso(),
+                "attributes": self._prepare_dict(attributes),
+            }
         )
         return self
 
     def record_exception(self, exc: BaseException) -> SpanHandle:
         self.status = "error"
+        message = str(exc)[:8000]
+        stacktrace = "".join(
+            tb_module.format_exception(type(exc), exc, exc.__traceback__)
+        )[:32000]
+        redacted_msg = self._prepare(message)
+        redacted_tb = self._prepare(stacktrace)
         self.error = {
             "type": type(exc).__name__,
-            "message": str(exc)[:8000],
-            "stacktrace": "".join(
-                tb_module.format_exception(type(exc), exc, exc.__traceback__)
-            )[:32000],
+            "message": redacted_msg if isinstance(redacted_msg, str) else str(redacted_msg),
+            "stacktrace": redacted_tb if isinstance(redacted_tb, str) else str(redacted_tb),
         }
         return self
 
@@ -233,7 +253,10 @@ class TraceHandle:
         if self.session_id is not None:
             payload["session_id"] = self.session_id
         if self.metadata is not None:
-            payload["metadata"] = safe_json(self.metadata)
+            prepare = getattr(self._tracer, "_prepare_value", None)
+            payload["metadata"] = (
+                prepare(self.metadata) if prepare is not None else safe_json(self.metadata)
+            )
         for key in ("user_id", "tags", "environment", "release"):
             value = getattr(self, key)
             if value is not None:

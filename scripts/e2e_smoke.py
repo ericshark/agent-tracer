@@ -102,8 +102,27 @@ def run(screenshot_dir: Path | None = None) -> None:
 
         trace_url = page.url
         overview_url = trace_url.split("/traces/")[0]
+        settings_url = f"{overview_url}/settings"
 
-        # 5. Mobile viewport checks (390x844)
+        # 5. Settings quickstart tabs (Python / TypeScript / OpenTelemetry)
+        page.goto(settings_url, wait_until="domcontentloaded")
+        page.wait_for_selector("text=Instrument your app", timeout=15_000)
+        _assert_no_overflow(page, "settings-desktop")
+        py_tab = page.get_by_role("tab", name="Python", exact=True)
+        ts_tab = page.get_by_role("tab", name="TypeScript", exact=True)
+        otel_tab = page.get_by_role("tab", name="OpenTelemetry", exact=True)
+        assert py_tab.get_attribute("aria-selected") == "true"
+        assert "instrument_openai" in page.locator('[role="tabpanel"]').inner_text()
+        ts_tab.click()
+        assert ts_tab.get_attribute("aria-selected") == "true"
+        assert "@agent-tracer/sdk" in page.locator('[role="tabpanel"]').inner_text()
+        if screenshot_dir is not None:
+            page.screenshot(path=str(screenshot_dir / "settings-desktop.png"))
+        otel_tab.click()
+        assert otel_tab.get_attribute("aria-selected") == "true"
+        assert "http/protobuf" in page.locator('[role="tabpanel"]').inner_text()
+
+        # 6. Mobile viewport checks (390x844)
         page.set_viewport_size({"width": 390, "height": 844})
         page.goto(overview_url, wait_until="domcontentloaded")
         page.wait_for_selector("table tbody tr", timeout=15_000)
@@ -116,6 +135,12 @@ def run(screenshot_dir: Path | None = None) -> None:
         _assert_no_overflow(page, "trace-detail-mobile")
         if screenshot_dir is not None:
             page.screenshot(path=str(screenshot_dir / "trace-detail-mobile.png"))
+
+        page.goto(settings_url, wait_until="domcontentloaded")
+        page.wait_for_selector("text=Instrument your app", timeout=15_000)
+        _assert_no_overflow(page, "settings-mobile")
+        if screenshot_dir is not None:
+            page.screenshot(path=str(screenshot_dir / "settings-mobile.png"))
 
         browser.close()
 

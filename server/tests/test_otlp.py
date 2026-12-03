@@ -1,4 +1,14 @@
+import gzip
 import uuid
+
+from app.config import get_settings
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+    ExportTraceServiceRequest,
+    ExportTraceServiceResponse,
+)
+from opentelemetry.proto.common.v1.common_pb2 import AnyValue, KeyValue
+from opentelemetry.proto.trace.v1.trace_pb2 import Span as OtlpSpan
+from opentelemetry.proto.trace.v1.trace_pb2 import Status as OtlpStatus
 
 
 def auth(api_key: str) -> dict:
@@ -132,3 +142,228 @@ async def test_otlp_rejects_malformed_body(client, api_key):
         headers={**auth(api_key), "Content-Type": "application/json"},
     )
     assert response.status_code == 400
+
+
+async def test_otlp_protobuf_and_resource_attributes(user_client, project, api_key):
+    client, headers, _ = user_client
+    trace_bytes = uuid.uuid4().bytes
+    root_bytes = uuid.uuid4().bytes[:8]
+    child_bytes = uuid.uuid4().bytes[:8]
+
+    req = ExportTraceServiceRequest()
+    rs = req.resource_spans.add()
+    rs.resource.attributes.extend(
+        [
+            KeyValue(key="service.name", value=AnyValue(string_value="billing-agent")),
+            KeyValue(key="service.version", value=AnyValue(string_value="2.4.1")),
+            KeyValue(key="deployment.environment.name", value=AnyValue(string_value="staging")),
+        ]
+    )
+    ss = rs.scope_spans.add()
+
+    root = ss.spans.add(
+        trace_id=trace_bytes,
+        span_id=root_bytes,
+        name="run-agent",
+        start_time_unix_nano=1754300000000000000,
+        end_time_unix_nano=1754300003000000000,
+        status=OtlpStatus(code=OtlpStatus.STATUS_CODE_OK),
+    )
+    root.attributes.append(
+        KeyValue(key="gen_ai.operation.name", value=AnyValue(string_value="invoke_agent"))
+    )
+
+    llm = ss.spans.add(
+        trace_id=trace_bytes,
+        span_id=child_bytes,
+        parent_span_id=root_bytes,
+        name="chat claude-sonnet-5",
+        start_time_unix_nano=1754300000100000000,
+        end_time_unix_nano=1754300001500000000,
+        status=OtlpStatus(code=OtlpStatus.STATUS_CODE_OK),
+    )
+    llm.attributes.extend(
+        [
+            KeyValue(key="gen_ai.operation.name", value=AnyValue(string_value="chat")),
+            KeyValue(key="gen_ai.system", value=AnyValue(string_value="anthropic")),
+            KeyValue(key="gen_ai.request.model", value=AnyValue(string_value="claude-sonnet-5")),
+            KeyValue(key="gen_ai.usage.input_tokens", value=AnyValue(int_value=150)),
+            KeyValue(key="gen_ai.usage.output_tokens", value=AnyValue(int_value=45)),
+            KeyValue(
+                key="gen_ai.usage.cache_read_input_tokens", value=AnyValue(int_value=500)
+            ),
+            KeyValue(
+                key="gen_ai.usage.cache_creation_input_tokens", value=AnyValue(int_value=100)
+            ),
+        ]
+    )
+
+    resp = await client.post(
+        "/v1/traces",
+        content=req.SerializeToString(),
+        headers={**auth(api_key), "Content-Type": "application/x-protobuf"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["content-type"].startswith("application/x-protobuf")
+    # Response must parse cleanly as ExportTraceServiceResponse
+    parsed_resp = ExportTraceServiceResponse()
+    parsed_resp.ParseFromString(resp.content)
+
+    listed = await client.get(
+        f"/api/projects/{project['id']}/traces?environment=staging", headers=headers
+    )
+    traces = listed.json()["items"]
+    assert len(traces) == 1
+    trace = traces[0]
+    assert trace["release"] == "2.4.1"
+    assert trace["environment"] == "staging"
+
+    detail = (await client.get(f"/api/traces/{trace['id']}", headers=headers)).json()
+    assert detail["meta"]["service.name"] == "billing-agent"
+    by_name = {s["name"]: s for s in detail["spans"]}
+    assert by_name["run-agent"]["kind"] == "AGENT"
+    llm_span = by_name["chat claude-sonnet-5"]
+    assert llm_span["kind"] == "LLM"
+    assert llm_span["parent_span_id"] == root_bytes.hex()
+    assert llm_span["model"] == "claude-sonnet-5"
+    assert llm_span["input_tokens"] == 150
+    assert llm_span["output_tokens"] == 45
+    assert llm_span["cache_read_tokens"] == 500
+    assert llm_span["cache_creation_tokens"] == 100
+    assert llm_span["attributes"]["gen_ai.system"] == "anthropic"
+
+
+async def test_otlp_gzip_and_zip_bomb_protection(user_client, project, api_key, monkeypatch):
+    client, headers, _ = user_client
+    trace_id = uuid.uuid4().hex
+    raw_json = (
+        f'{{"resourceSpans":[{{"resource":{{"attributes":[{{"key":"deployment.environment",'
+        f'"value":{{"stringValue":"prod"}}}}]}},"scopeSpans":[{{"spans":[{{'
+        f'"traceId":"{trace_id}","spanId":"{"11" * 8}","name":"tool-run",'
+        f'"startTimeUnixNano":"1754300000000000000","endTimeUnixNano":"1754300001000000000",'
+        f'"attributes":[{{"key":"gen_ai.operation.name","value":{{"stringValue":"execute_tool"}}}},'
+        f'{{"key":"llm.token_count.prompt_details.cache_read","value":{{"intValue":"75"}}}}]}}]}}]}}]}}'
+    ).encode()
+
+    resp = await client.post(
+        "/v1/traces",
+        content=gzip.compress(raw_json),
+        headers={
+            **auth(api_key),
+            "Content-Type": "application/json",
+            "Content-Encoding": "gzip",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    listed = (await client.get(f"/api/projects/{project['id']}/traces", headers=headers)).json()
+    assert listed["items"][0]["environment"] == "prod"
+    detail = (await client.get(f"/api/traces/{listed['items'][0]['id']}", headers=headers)).json()
+    assert detail["spans"][0]["kind"] == "TOOL"
+    assert detail["spans"][0]["cache_read_tokens"] == 75
+
+    # Invalid gzip -> 400
+    bad_gz = await client.post(
+        "/v1/traces",
+        content=b"not-gzip",
+        headers={
+            **auth(api_key),
+            "Content-Type": "application/json",
+            "Content-Encoding": "gzip",
+        },
+    )
+    assert bad_gz.status_code == 400
+
+    # Zip bomb: small compressed payload that expands beyond max_ingest_body_bytes -> 413
+    monkeypatch.setattr(get_settings(), "max_ingest_body_bytes", 1024)
+    bomb = gzip.compress(b"A" * 50_000)
+    assert len(bomb) < 1024
+    bomb_resp = await client.post(
+        "/v1/traces",
+        content=bomb,
+        headers={
+            **auth(api_key),
+            "Content-Type": "application/json",
+            "Content-Encoding": "gzip",
+        },
+    )
+    assert bomb_resp.status_code == 413
+
+
+async def test_otlp_genai_kinds_and_malformed_hex_ids_skipped(user_client, project, api_key):
+    client, headers, _ = user_client
+    valid_trace = uuid.uuid4().hex
+    payload = {
+        "resourceSpans": [
+            {
+                "scopeSpans": [
+                    {
+                        "spans": [
+                            # Malformed non-hex traceId (32 chars, not hex)
+                            {
+                                "traceId": "z" * 32,
+                                "spanId": "11" * 8,
+                                "name": "bad-trace",
+                                "startTimeUnixNano": "1754300000000000000",
+                            },
+                            # Malformed parentSpanId
+                            {
+                                "traceId": valid_trace,
+                                "spanId": "22" * 8,
+                                "parentSpanId": "not-valid-hex!!",
+                                "name": "bad-parent",
+                                "startTimeUnixNano": "1754300000000000000",
+                            },
+                            # Valid embeddings span
+                            {
+                                "traceId": valid_trace,
+                                "spanId": "33" * 8,
+                                "name": "embed",
+                                "startTimeUnixNano": "1754300000000000000",
+                                "endTimeUnixNano": "1754300000500000000",
+                                "attributes": [
+                                    {
+                                        "key": "gen_ai.operation.name",
+                                        "value": {"stringValue": "embeddings"},
+                                    }
+                                ],
+                            },
+                            # Valid text_completion span
+                            {
+                                "traceId": valid_trace,
+                                "spanId": "44" * 8,
+                                "parentSpanId": "33" * 8,
+                                "name": "complete",
+                                "startTimeUnixNano": "1754300000600000000",
+                                "endTimeUnixNano": "1754300001000000000",
+                                "attributes": [
+                                    {
+                                        "key": "gen_ai.operation.name",
+                                        "value": {"stringValue": "text_completion"},
+                                    }
+                                ],
+                            },
+                        ]
+                    }
+                ]
+            }
+        ]
+    }
+    resp = await client.post("/v1/traces", json=payload, headers=auth(api_key))
+    assert resp.status_code == 200, resp.text
+
+    listed = (await client.get(f"/api/projects/{project['id']}/traces", headers=headers)).json()
+    assert len(listed["items"]) == 1
+    detail = (await client.get(f"/api/traces/{listed['items'][0]['id']}", headers=headers)).json()
+    kinds = {s["name"]: s["kind"] for s in detail["spans"]}
+    assert kinds == {"embed": "EMBEDDING", "complete": "LLM"}
+
+
+async def test_otlp_rejects_corrupt_protobuf(client, api_key):
+    resp = await client.post(
+        "/v1/traces",
+        content=b"\xff\xff\xff\xff\xff\xff",
+        headers={**auth(api_key), "Content-Type": "application/x-protobuf"},
+    )
+    assert resp.status_code == 400
+    # Ensure OtlpSpan import is exercised for protobuf wire sanity
+    assert OtlpSpan is not None

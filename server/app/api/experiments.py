@@ -145,14 +145,9 @@ async def create_experiment(
     return await _out(db, experiment)
 
 
-@router.get("/api/experiments/compare")
-async def compare(
-    ids: str = Query(..., description="Comma-separated experiment ids; the first is the baseline"),
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-) -> dict:
+def _parse_compare_ids(ids: str) -> list[uuid.UUID]:
     try:
-        experiment_ids = [uuid.UUID(part) for part in ids.split(",") if part.strip()]
+        experiment_ids = [uuid.UUID(part.strip()) for part in ids.split(",") if part.strip()]
     except ValueError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Invalid experiment id") from exc
     if len(set(experiment_ids)) != len(experiment_ids):
@@ -163,9 +158,13 @@ async def compare(
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST, f"Pick between 2 and {MAX_COMPARE} experiments"
         )
-    experiments = [await _load(db, user, experiment_id) for experiment_id in experiment_ids]
+    return experiment_ids
+
+
+async def _build_compare_response(db: AsyncSession, experiments: list[Experiment]) -> dict:
     if len({e.project_id for e in experiments}) != 1:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Experiments are in different projects")
+    experiment_ids = [e.id for e in experiments]
     result = await db.execute(
         select(ExperimentItem)
         .where(ExperimentItem.experiment_id.in_(experiment_ids))
@@ -178,6 +177,17 @@ async def compare(
         "experiments": [o.model_dump(mode="json") for o in await _outs(db, experiments)],
         **compare_experiments(experiments, by_experiment),
     }
+
+
+@router.get("/api/experiments/compare")
+async def compare(
+    ids: str = Query(..., description="Comma-separated experiment ids; the first is the baseline"),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    experiment_ids = _parse_compare_ids(ids)
+    experiments = [await _load(db, user, experiment_id) for experiment_id in experiment_ids]
+    return await _build_compare_response(db, experiments)
 
 
 @router.get("/api/experiments/{experiment_id}", response_model=ExperimentOut)
@@ -343,6 +353,18 @@ async def complete_experiment_v1(
     if experiment.status == "running":
         await _start(db, experiment)
     return await _out(db, experiment)
+
+
+@router.get("/v1/experiments/compare")
+async def compare_v1(
+    ids: str = Query(..., description="Comma-separated experiment ids; the first is the baseline"),
+    project: Project = Depends(get_read_project),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Compare two or more experiments within the authenticated API key's project."""
+    experiment_ids = _parse_compare_ids(ids)
+    experiments = [await _load_v1(db, project, experiment_id) for experiment_id in experiment_ids]
+    return await _build_compare_response(db, experiments)
 
 
 @router.get("/v1/experiments/{experiment_id}", response_model=ExperimentOut)

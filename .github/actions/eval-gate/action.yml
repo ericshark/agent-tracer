@@ -1,0 +1,137 @@
+name: Agent Tracer Eval Gate
+description: Run an Agent Tracer evaluation experiment in CI, write a Markdown summary, and fail on regressions or threshold misses.
+
+inputs:
+  module:
+    description: Target Python callable in 'pkg.mod:fn' format
+    required: true
+  dataset:
+    description: Dataset name on Agent Tracer (or path to local .json/.jsonl file)
+    required: true
+  name:
+    description: Experiment run name
+    required: false
+    default: ""
+  evaluators:
+    description: Space- or comma-separated local evaluator callables ('pkg.mod:fn')
+    required: false
+    default: ""
+  server-evaluators:
+    description: Space- or comma-separated server evaluator names
+    required: false
+    default: ""
+  baseline:
+    description: Baseline experiment ID to compare against
+    required: false
+    default: ""
+  min-scores:
+    description: Space- or newline-separated minimum score thresholds ('name=0.8')
+    required: false
+    default: ""
+  fail-on-regression:
+    description: Fail the step if any compared score regresses significantly (95% CI < 0)
+    required: false
+    default: "true"
+  concurrency:
+    description: Maximum concurrent task executions
+    required: false
+    default: "4"
+  api-key:
+    description: Agent Tracer API key (needs read + write + ingest scopes)
+    required: true
+  base-url:
+    description: Agent Tracer API base URL
+    required: true
+  ui-url:
+    description: Optional Agent Tracer dashboard base URL for report links
+    required: false
+    default: ""
+  sdk-path:
+    description: Path or pip specifier for agent-tracer-sdk
+    required: false
+    default: "sdk"
+  markdown-out:
+    description: Path to write the Markdown summary report
+    required: false
+    default: "eval-report.md"
+  github-token:
+    description: Optional GITHUB_TOKEN to post the Markdown report as a PR comment via gh
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Install agent-tracer-sdk
+      shell: bash
+      env:
+        SDK_PATH: ${{ inputs.sdk-path }}
+      run: |
+        set -euo pipefail
+        if [ -d "$SDK_PATH" ]; then
+          python -m pip install --quiet -e "$SDK_PATH"
+        else
+          python -m pip install --quiet "$SDK_PATH"
+        fi
+
+    - name: Run agent-tracer eval gate
+      shell: bash
+      env:
+        AGENT_TRACER_API_KEY: ${{ inputs.api-key }}
+        AGENT_TRACER_BASE_URL: ${{ inputs.base-url }}
+        AGENT_TRACER_UI_URL: ${{ inputs.ui-url }}
+        EVAL_MODULE: ${{ inputs.module }}
+        EVAL_DATASET: ${{ inputs.dataset }}
+        EVAL_NAME: ${{ inputs.name }}
+        EVAL_LOCAL: ${{ inputs.evaluators }}
+        EVAL_SERVER: ${{ inputs.server-evaluators }}
+        EVAL_BASELINE: ${{ inputs.baseline }}
+        EVAL_MIN_SCORES: ${{ inputs.min-scores }}
+        EVAL_FAIL_REGRESSION: ${{ inputs.fail-on-regression }}
+        EVAL_CONCURRENCY: ${{ inputs.concurrency }}
+        EVAL_MARKDOWN_OUT: ${{ inputs.markdown-out }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        GITHUB_EVENT_NAME: ${{ github.event_name }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: |
+        set -euo pipefail
+        args=(eval --module "$EVAL_MODULE" --dataset "$EVAL_DATASET" --concurrency "$EVAL_CONCURRENCY" --markdown-out "$EVAL_MARKDOWN_OUT")
+
+        if [ -n "$EVAL_NAME" ]; then
+          args+=(--name "$EVAL_NAME")
+        fi
+        if [ -n "$EVAL_BASELINE" ]; then
+          args+=(--baseline "$EVAL_BASELINE")
+        fi
+        if [ "$EVAL_FAIL_REGRESSION" = "true" ]; then
+          args+=(--fail-on-regression)
+        fi
+        if [ -n "$EVAL_LOCAL" ]; then
+          for ev in $EVAL_LOCAL; do
+            args+=(--evaluators "$ev")
+          done
+        fi
+        if [ -n "$EVAL_SERVER" ]; then
+          for ev in $EVAL_SERVER; do
+            args+=(--server-evaluators "$ev")
+          done
+        fi
+        if [ -n "$EVAL_MIN_SCORES" ]; then
+          for pair in $EVAL_MIN_SCORES; do
+            args+=(--min-score "$pair")
+          done
+        fi
+
+        set +e
+        agent-tracer "${args[@]}"
+        status=$?
+        set -e
+
+        if [ -f "$EVAL_MARKDOWN_OUT" ]; then
+          cat "$EVAL_MARKDOWN_OUT" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$GH_TOKEN" ] && [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ -n "$PR_NUMBER" ] && command -v gh >/dev/null 2>&1; then
+            gh pr comment "$PR_NUMBER" --body-file "$EVAL_MARKDOWN_OUT"
+          fi
+        fi
+
+        exit "$status"
