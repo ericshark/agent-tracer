@@ -58,8 +58,8 @@ def upgrade() -> None:
                     coalesce(name, '') || ' ' ||
                     coalesce(model, '') || ' ' ||
                     coalesce(error_message, '') || ' ' ||
-                    coalesce(left(input::text, 8192), '') || ' ' ||
-                    coalesce(left(output::text, 8192), '')
+                    coalesce(left(input #>> '{}', 8192), '') || ' ' ||
+                    coalesce(left(output #>> '{}', 8192), '')
                 )
             ) STORED
             """

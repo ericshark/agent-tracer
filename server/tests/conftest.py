@@ -13,6 +13,7 @@ from app.db import enable_sqlite_foreign_keys, set_engine_for_testing
 from app.main import app
 from app.models import Base
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import StaticPool
 
@@ -33,6 +34,28 @@ async def engine():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
+        if not TEST_DATABASE_URL.startswith("sqlite"):
+            await conn.execute(
+                text(
+                    """
+                    ALTER TABLE spans
+                    ADD COLUMN search_vector tsvector
+                    GENERATED ALWAYS AS (
+                        to_tsvector(
+                            'english',
+                            coalesce(name, '') || ' ' ||
+                            coalesce(model, '') || ' ' ||
+                            coalesce(error_message, '') || ' ' ||
+                            coalesce(left(input #>> '{}', 8192), '') || ' ' ||
+                            coalesce(left(output #>> '{}', 8192), '')
+                        )
+                    ) STORED
+                    """
+                )
+            )
+            await conn.execute(
+                text("CREATE INDEX ix_spans_search_vector ON spans USING GIN (search_vector)")
+            )
     set_engine_for_testing(engine)
     yield engine
     async with engine.begin() as conn:

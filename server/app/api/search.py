@@ -119,8 +119,8 @@ async def _search_postgres(
                 'english',
                 coalesce(s.name, '') || ' ' ||
                 coalesce(s.error_message, '') || ' ' ||
-                coalesce(left(s.input::text, 2048), '') || ' ' ||
-                coalesce(left(s.output::text, 2048), ''),
+                coalesce(left(s.input #>> '{{}}', 2048), '') || ' ' ||
+                coalesce(left(s.output #>> '{{}}', 2048), ''),
                 websearch_to_tsquery('english', :q),
                 'StartSel=, StopSel=, MaxFragments=2, MaxWords=25, MinWords=8'
             ) AS snippet
