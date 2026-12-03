@@ -1,0 +1,65 @@
+# Agent Tracer — Audit Remediation & Next-Level Roadmap
+
+Single source of truth for executing the four-phase roadmap from the December 2026 full-project audit.
+
+## Phase Status
+
+Mark a phase `[x]` only when every task in its phase file is `[x]`, all verification gates pass, and the phase commit is recorded below.
+
+| Status | Phase | Spec | DB Migrations | Commit | Notes |
+|---|---|---|---|---|---|
+| `[ ]` | Phase 1 — Quick Wins, Bug Fixes, A11y & Built-In UI Unlocks | [phase-1-quick-wins.md](phase-1-quick-wins.md) | None | — | Ready to start |
+| `[ ]` | Phase 2 — Production Hardening, Concurrency, Scale & SDK Reliability | [phase-2-hardening.md](phase-2-hardening.md) | None | — | Blocked by Phase 1 |
+| `[ ]` | Phase 3 — DX & Ecosystem (Auto-Instrument, OTLP Proto, Redaction, CI CLI, TS SDK) | [phase-3-ecosystem.md](phase-3-ecosystem.md) | None | — | Blocked by Phase 2 |
+| `[ ]` | Phase 4 — Flagship Platform (Sessions, Gemini/Playground, Online Evals & Alerts, FTS, RBAC) | [phase-4-platform.md](phase-4-platform.md) | Yes (3 Alembic revisions) | — | Blocked by Phase 3 |
+
+---
+
+## Standard Phase Execution Protocol
+
+Every agent picking up work from this roadmap follows these steps in order:
+
+1. **Select active phase** — Pick the first phase marked `[ ]` in the table above (unless the user named a specific phase). Read **only** that phase's spec file to keep context focused.
+2. **Check starting state** — Run `git status -sb` and `git log -n 5 --oneline` to inspect recent phase commits and any handoff notes at the bottom of this file.
+3. **Implement every unchecked `[ ]` item in the active phase** — Keep changes scoped to the active phase. Match existing code conventions (FastAPI + async SQLAlchemy, centralized authz in `server/app/api/access.py`, Tailwind CSS tokens in `web/src/index.css`). Write or update unit/integration tests for every new behavior and bug fix.
+4. **Regenerate lockfiles when dependencies change** — If `server/pyproject.toml` changes, regenerate `server/requirements.lock` using:
+   ```bash
+   ~/.local/bin/uv pip compile --python-version 3.12 --generate-hashes --no-build server/pyproject.toml -o server/requirements.lock
+   ```
+   (Fallback if `uv` is in `PATH`: `uv pip compile ...`.) Confirm `.venv/bin/python -m pip check` is clean.
+5. **Run all verification gates** — Execute every check below and confirm zero failures before marking the phase done:
+   ```bash
+   .venv/bin/python -m pytest -q server/tests
+   .venv/bin/python -m pytest -q sdk/tests
+   .venv/bin/ruff check server sdk
+   .venv/bin/python -m pip check
+   ```
+   ```bash
+   # Ensure node/npm is on PATH (e.g. ~/.nvm/versions/node/*/bin if non-interactive shell)
+   (cd web && npm run test && npm run build)
+   ```
+   - **Phase 3+:** also run `(cd sdk-ts && npm test && npm run build)`.
+   - **Phase 4 (or any migration):** also verify Alembic upgrade/downgrade/upgrade cleanly against a fresh SQLite DB (and PostgreSQL if `TEST_DATABASE_URL` is configured).
+   - **UI / E2E phases (all phases touching `web/`):** run a headless Playwright (`PW_HEADLESS=true`) check against a temporary seeded SQLite API + `vite preview` (desktop `1440×900` & mobile `390×844`), confirming zero JS page errors, zero unexpected 4xx/5xx responses, zero horizontal overflow, and visually inspecting screenshots of changed pages.
+6. **Clean up temporary processes & files** — Terminate every temporary server/watcher started for verification, verify their ports are free (`ss -tlnp`), and remove any temp DB files.
+7. **Update completion markings & handoff notes**:
+   - Mark completed items `[x]` inside the active phase file.
+   - Mark the phase `[x]` in the Phase Status table above (leave Commit as `pending` until step 8, or record commit details right after committing — better: update checkboxes, commit code + roadmap update together, or record the short SHA in the Handoff Log in the same/follow-up commit; keep working tree clean).
+   - Append a concise entry under **Handoff Log** below with: date, phase, key decisions/deviations, any new env vars or migrations, and any gotchas for the next agent.
+8. **Commit cleanly** — Stage only task-related files (never `.env`, temp DBs, or secrets). Create a clear commit for the phase (do **not** push unless the user explicitly authorized pushing).
+9. **Report completion** — Follow the completion format, report branch + short commit hash + commit message + upstream status, and state which phase is next (or confirm the roadmap is complete).
+
+---
+
+## Shared Environment Gotchas
+
+- **Python binaries in `.venv`:** Run `.venv/bin/python -m pytest`, `.venv/bin/python -m alembic`, `.venv/bin/python -m pip`, and `.venv/bin/ruff` (avoid bare `.venv/bin/pip` or `.venv/bin/alembic` wrappers if their shebangs point to an older path).
+- **Node/npm in non-interactive shells:** Node lives under `~/.nvm/versions/node/` (e.g. `v24.23.0/bin`); prepend it to `PATH` if `npm` is not found.
+- **Playwright + SSE routes:** Pages that open SSE (`Overview`, `Experiments`, `ExperimentDetail`, running `TraceDetail`) never reach Playwright `networkidle` — use `wait_until="domcontentloaded"` + explicit element waits.
+- **Deployment safety:** Never push, deploy, or alter production Supabase/Render/Vercel settings during phase execution. For Phase 4 migrations, note required production `alembic upgrade head` steps in `docs/DEPLOYMENT.md` and the Handoff Log.
+
+---
+
+## Handoff Log
+
+- **2026-12-03 — Roadmap initialized (baseline `5b3d2cf`):** All 138 existing tests pass (84 server, 27 SDK, 27 web), `ruff` clean, `vite build` clean, `npm audit` 0 vulnerabilities. Ready for Phase 1.
