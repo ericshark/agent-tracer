@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -11,10 +11,17 @@ import { formatCost, formatDuration, formatTokens } from "../lib/format";
 import { preview } from "../lib/json";
 import { subscribeLive } from "../lib/sse";
 
+const PAGE_SIZE = 100;
+
 export function ExperimentDetailPage() {
   const { projectId, experimentId } = useParams<{ projectId: string; experimentId: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const [offset, setOffset] = useState(0);
+
+  useEffect(() => {
+    setOffset(0);
+  }, [experimentId]);
 
   const experiment = useQuery({
     queryKey: ["experiment", experimentId],
@@ -22,9 +29,10 @@ export function ExperimentDetailPage() {
     enabled: !!experimentId,
   });
   const items = useQuery({
-    queryKey: ["experiment-items", experimentId],
-    queryFn: () => api.listExperimentItems(experimentId!),
+    queryKey: ["experiment-items", experimentId, offset],
+    queryFn: () => api.listExperimentItems(experimentId!, { limit: PAGE_SIZE, offset }),
     enabled: !!experimentId,
+    placeholderData: (previous) => previous,
   });
 
   const active = experiment.data?.status === "running" || experiment.data?.status === "pending";
@@ -182,6 +190,32 @@ export function ExperimentDetailPage() {
               </tbody>
             </table>
           </div>
+          {(items.data?.total ?? 0) > PAGE_SIZE && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline px-5 py-3">
+              <span className="mono text-xs text-ink-muted tabular-nums">
+                Showing {offset + 1}–{Math.min(offset + rows.length, items.data!.total)} of{" "}
+                {items.data!.total} items
+              </span>
+              <div className="flex items-center gap-2">
+                <GhostButton
+                  type="button"
+                  className="!py-1 text-xs"
+                  disabled={offset === 0 || items.isFetching}
+                  onClick={() => setOffset((prev) => Math.max(0, prev - PAGE_SIZE))}
+                >
+                  Previous
+                </GhostButton>
+                <GhostButton
+                  type="button"
+                  className="!py-1 text-xs"
+                  disabled={offset + PAGE_SIZE >= items.data!.total || items.isFetching}
+                  onClick={() => setOffset((prev) => prev + PAGE_SIZE)}
+                >
+                  Next
+                </GhostButton>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </Layout>

@@ -12,7 +12,7 @@ The Python SDK sends traces to a FastAPI backend that stores them in PostgreSQL.
 
 ## Run locally
 
-Requires Docker with the Compose plugin. Copy the example environment file, then set a long random `SECRET_KEY`, `WEB_PORT=3001`, and `API_PORT=8001` in `.env`.
+Requires Docker with the Compose plugin. Copy the example environment file, then set a long random `SECRET_KEY` in `.env` (adjust `WEB_PORT` and `API_PORT` if ports `3000` or `8000` are already in use).
 
 ```sh
 cp .env.example .env
@@ -21,6 +21,6 @@ docker compose up --build -d
 docker compose run --rm seed
 ```
 
-Open [localhost:3000](http://localhost:3000) (set `WEB_PORT` to change it) and sign in to the seeded Travel Concierge project with `demo@agenttracer.dev` and `demo-password` (or your local `DEMO_PASSWORD`). The seed command prints a project key for SDK experiments. Run `docker compose down` when finished.
+Open [localhost:3000](http://localhost:3000) (or your configured `WEB_PORT`) and sign in to the seeded Travel Concierge project with `demo@agenttracer.dev` and `demo-password` (or your local `DEMO_PASSWORD`). The seed command prints a project key for SDK experiments. Run `docker compose down` when finished.
 
 [SDK quick start](sdk/README.md) · [Project reference](docs/reference.md) · [Deployment](docs/DEPLOYMENT.md) · [MIT license](LICENSE)

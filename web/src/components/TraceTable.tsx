@@ -95,23 +95,23 @@ export function TraceTable({
                       </span>
                     </div>
                   </td>
-                  <td className="px-3 py-2.5 text-right text-ink-secondary tabular-nums">
+                  <td className="px-3 py-2.5 text-right whitespace-nowrap text-ink-secondary tabular-nums">
                     {trace.span_count}
                     {trace.llm_call_count > 0 && (
                       <span className="text-ink-muted"> · {trace.llm_call_count} llm</span>
                     )}
                   </td>
-                  <td className="px-3 py-2.5 text-right text-ink-secondary tabular-nums">
+                  <td className="px-3 py-2.5 text-right whitespace-nowrap text-ink-secondary tabular-nums">
                     {formatTokens(trace.input_tokens + trace.output_tokens)}
                   </td>
-                  <td className="px-3 py-2.5 text-right text-ink tabular-nums">
+                  <td className="px-3 py-2.5 text-right whitespace-nowrap text-ink tabular-nums">
                     {formatCost(trace.cost_usd)}
                   </td>
                   <td className="px-3 py-2.5">
                     <ScoreChips scores={trace.scores} max={2} />
                   </td>
                   <td
-                    className="px-3 py-2.5 text-right text-xs text-ink-muted"
+                    className="px-3 py-2.5 text-right whitespace-nowrap text-xs text-ink-muted"
                     title={new Date(trace.started_at).toLocaleString()}
                   >
                     {formatTimeAgo(trace.started_at)}

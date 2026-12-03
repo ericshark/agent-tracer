@@ -12,6 +12,8 @@ export interface Project {
   created_at: string;
 }
 
+export type ApiKeyScope = "ingest" | "read" | "write";
+
 export interface ApiKey {
   id: string;
   name: string;
@@ -19,7 +21,7 @@ export interface ApiKey {
   created_at: string;
   last_used_at: string | null;
   revoked_at: string | null;
-  scopes?: string[] | null;
+  scopes?: ApiKeyScope[] | string[] | null;
 }
 
 export interface ApiKeyCreated extends ApiKey {
@@ -31,6 +33,15 @@ export interface Credential {
   masked_key: string;
   base_url: string | null;
   updated_at: string;
+}
+
+export interface ModelPrice {
+  id: string;
+  model_prefix: string;
+  input_per_mtok: number;
+  output_per_mtok: number;
+  cache_read_per_mtok: number | null;
+  cache_write_per_mtok: number | null;
 }
 
 export type TraceStatus = "running" | "ok" | "error";
@@ -322,6 +333,13 @@ export interface ExperimentItem {
   scores: Record<string, ItemScore> | null;
 }
 
+export interface ExperimentItemList {
+  items: ExperimentItem[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
 export interface CompareScoreEntry {
   experiment_id: string;
   mean: number | null;
@@ -382,6 +400,16 @@ export interface ScoreSummary {
   max: number | null;
   distribution: Record<string, number>;
   series: Array<{ bucket_start: string; count: number; mean: number | null }>;
+}
+
+export interface ScoreConfig {
+  id: string;
+  name: string;
+  data_type: ScoreDataType;
+  min_value: number | null;
+  max_value: number | null;
+  categories: string[] | null;
+  description: string | null;
 }
 
 export type LiveEvent =

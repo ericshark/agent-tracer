@@ -146,15 +146,43 @@ export function IconChip({ children }: { children: ReactNode }) {
 
 export function CopyButton({ text, label }: { text: string; label?: string }) {
   const [copied, setCopied] = useState(false);
+
+  const markCopied = () => {
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  };
+
+  const handleCopy = () => {
+    const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
+    if (clipboard && typeof clipboard.writeText === "function") {
+      void clipboard
+        .writeText(text)
+        .then(markCopied)
+        .catch(() => {
+          /* Clipboard permission denied or unavailable — fail silently without throwing */
+        });
+      return;
+    }
+    try {
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      const ok = document.execCommand?.("copy");
+      document.body.removeChild(area);
+      if (ok) markCopied();
+    } catch {
+      /* Fallback unavailable */
+    }
+  };
+
   return (
     <button
       type="button"
-      onClick={() => {
-        void navigator.clipboard.writeText(text).then(() => {
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1500);
-        });
-      }}
+      onClick={handleCopy}
       className="rounded-md border border-hairline bg-surface-1 px-2 py-1 text-xs text-ink-secondary transition-colors hover:bg-surface-2 hover:text-ink"
     >
       {copied ? "Copied ✓" : (label ?? "Copy")}
@@ -187,6 +215,9 @@ export function EmptyState({ title, children }: { title: string; children?: Reac
 
 /* -------------------------------------------------------------------- modal */
 
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 export function Modal({
   title,
   onClose,
@@ -198,13 +229,60 @@ export function Modal({
   children: ReactNode;
   wide?: boolean;
 }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
+    const previouslyFocused =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const dialog = dialogRef.current;
+
+    if (dialog) {
+      const autoFocusTarget = dialog.querySelector<HTMLElement>("[autofocus]");
+      const focusables = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+      const initial = autoFocusTarget ?? focusables[0] ?? dialog;
+      initial.focus();
+    }
+
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key === "Tab" && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+        ).filter((el) => el.offsetParent !== null || el.getClientRects().length > 0 || el === document.activeElement);
+        if (focusables.length === 0) {
+          event.preventDefault();
+          dialogRef.current.focus();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (event.shiftKey) {
+          if (active === first || !dialogRef.current.contains(active)) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !dialogRef.current.contains(active)) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
     };
+
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      if (previouslyFocused && previouslyFocused.isConnected) {
+        previouslyFocused.focus();
+      }
+    };
+  }, []);
 
   return (
     <div
@@ -214,9 +292,11 @@ export function Modal({
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={title}
+        tabIndex={-1}
         className={`card max-h-[80vh] w-full ${wide ? "max-w-3xl" : "max-w-lg"} overflow-y-auto p-5 shadow-2xl`}
       >
         <div className="mb-4 flex items-center justify-between">
@@ -256,14 +336,47 @@ export function Menu({
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
+
+    const items = () =>
+      Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])') ?? []);
+
+    // Move initial focus to the first menuitem when opened.
+    const initialItems = items();
+    initialItems[0]?.focus();
+
     const onDown = (event: MouseEvent) => {
       if (ref.current && !ref.current.contains(event.target as Node)) setOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setOpen(false);
+        triggerRef.current?.focus();
+        return;
+      }
+      const list = items();
+      if (list.length === 0) return;
+      const currentIdx = list.indexOf(document.activeElement as HTMLElement);
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        const next = currentIdx < 0 ? 0 : (currentIdx + 1) % list.length;
+        list[next]?.focus();
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        const prev = currentIdx <= 0 ? list.length - 1 : currentIdx - 1;
+        list[prev]?.focus();
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        list[0]?.focus();
+      } else if (event.key === "End") {
+        event.preventDefault();
+        list[list.length - 1]?.focus();
+      }
     };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
@@ -273,26 +386,39 @@ export function Menu({
     };
   }, [open]);
 
+  const close = () => {
+    setOpen(false);
+    triggerRef.current?.focus();
+  };
+
   return (
     <div ref={ref} className="relative">
       <button
+        ref={triggerRef}
         type="button"
         aria-label={label}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
+        onKeyDown={(event) => {
+          if (!open && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+            event.preventDefault();
+            setOpen(true);
+          }
+        }}
         className={triggerClassName}
       >
         {trigger}
       </button>
       {open && (
         <div
+          ref={menuRef}
           role="menu"
           className={`absolute z-40 min-w-40 rounded-lg border border-hairline bg-surface-2 p-1 shadow-xl ${
             align === "right" ? "right-0" : "left-0"
           } ${placement === "bottom" ? "top-full mt-1.5" : "bottom-full mb-1.5"}`}
         >
-          {children(() => setOpen(false))}
+          {children(close)}
         </div>
       )}
     </div>
@@ -373,7 +499,7 @@ export function TextInput(props: React.InputHTMLAttributes<HTMLInputElement>) {
   return (
     <input
       {...rest}
-      className={`rounded-lg border border-hairline bg-surface-2 px-3 py-1.5 text-sm text-ink placeholder:text-ink-muted focus:border-accent/60 focus:outline-none ${className ?? ""}`}
+      className={`rounded-lg border border-hairline bg-surface-2 px-3 py-1.5 text-sm text-ink placeholder:text-ink-muted focus:border-accent/60 ${className ?? ""}`}
     />
   );
 }
@@ -381,7 +507,7 @@ export function TextInput(props: React.InputHTMLAttributes<HTMLInputElement>) {
 export function SearchInput({ className, ...rest }: React.InputHTMLAttributes<HTMLInputElement>) {
   return (
     <label
-      className={`flex items-center gap-2 rounded-lg border border-hairline bg-surface-2 px-2.5 py-1.5 text-ink-muted focus-within:border-accent/60 ${className ?? ""}`}
+      className={`flex items-center gap-2 rounded-lg border border-hairline bg-surface-2 px-2.5 py-1.5 text-ink-muted focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/40 ${className ?? ""}`}
     >
       <SearchIcon size={14} className="shrink-0" />
       <input

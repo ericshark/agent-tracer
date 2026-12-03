@@ -1,6 +1,7 @@
 import type {
   ApiKey,
   ApiKeyCreated,
+  ApiKeyScope,
   CompareResult,
   Credential,
   Dataset,
@@ -11,12 +12,15 @@ import type {
   EvaluatorTemplate,
   Experiment,
   ExperimentComparison,
-  ExperimentItem,
+  ExperimentItemList,
+  ModelPrice,
   ProjectStats,
   Project,
   PublicTrace,
   Replay,
   Score,
+  ScoreConfig,
+  ScoreDataType,
   ScoreSummary,
   ShareLink,
   TraceDetail,
@@ -81,14 +85,16 @@ export const api = {
   listProjects: () => request<Project[]>("/api/projects"),
   createProject: (payload: { name: string; description?: string }) =>
     request<Project>("/api/projects", { method: "POST", body: JSON.stringify(payload) }),
+  updateProject: (id: string, payload: { name?: string; description?: string }) =>
+    request<Project>(`/api/projects/${id}`, { method: "PATCH", body: JSON.stringify(payload) }),
   deleteProject: (id: string) => request<void>(`/api/projects/${id}`, { method: "DELETE" }),
 
   // api keys
   listApiKeys: (projectId: string) => request<ApiKey[]>(`/api/projects/${projectId}/api-keys`),
-  createApiKey: (projectId: string, name: string) =>
+  createApiKey: (projectId: string, name: string, scopes?: ApiKeyScope[]) =>
     request<ApiKeyCreated>(`/api/projects/${projectId}/api-keys`, {
       method: "POST",
-      body: JSON.stringify({ name }),
+      body: JSON.stringify(scopes && scopes.length > 0 ? { name, scopes } : { name }),
     }),
   revokeApiKey: (projectId: string, keyId: string) =>
     request<ApiKey>(`/api/projects/${projectId}/api-keys/${keyId}`, { method: "DELETE" }),
@@ -107,10 +113,42 @@ export const api = {
   deleteCredential: (projectId: string, provider: string) =>
     request<void>(`/api/projects/${projectId}/credentials/${provider}`, { method: "DELETE" }),
 
+  // model prices
+  listModelPrices: (projectId: string) =>
+    request<ModelPrice[]>(`/api/projects/${projectId}/model-prices`),
+  putModelPrice: (
+    projectId: string,
+    payload: {
+      model_prefix: string;
+      input_per_mtok: number;
+      output_per_mtok: number;
+      cache_read_per_mtok?: number | null;
+      cache_write_per_mtok?: number | null;
+    },
+  ) =>
+    request<ModelPrice>(`/api/projects/${projectId}/model-prices`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  deleteModelPrice: (projectId: string, priceId: string) =>
+    request<void>(`/api/projects/${projectId}/model-prices/${priceId}`, { method: "DELETE" }),
+
   // traces
   listTraces: (
     projectId: string,
-    params: { status?: string; q?: string; session_id?: string; limit?: number; offset?: number },
+    params: {
+      status?: string;
+      q?: string;
+      session_id?: string;
+      user_id?: string;
+      environment?: string;
+      score_name?: string;
+      score_min?: number;
+      score_max?: number;
+      before?: string;
+      limit?: number;
+      offset?: number;
+    },
   ) => {
     const search = new URLSearchParams();
     for (const [key, value] of Object.entries(params)) {
@@ -131,6 +169,11 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   getDataset: (datasetId: string) => request<Dataset>(`/api/datasets/${datasetId}`),
+  updateDataset: (datasetId: string, payload: { name?: string; description?: string }) =>
+    request<Dataset>(`/api/datasets/${datasetId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
   deleteDataset: (datasetId: string) =>
     request<void>(`/api/datasets/${datasetId}`, { method: "DELETE" }),
   listDatasetItems: (datasetId: string, params: { limit?: number; offset?: number } = {}) =>
@@ -183,6 +226,28 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  updateEvaluator: (
+    evaluatorId: string,
+    payload: { name?: string; config?: Record<string, unknown> },
+  ) =>
+    request<Evaluator>(`/api/evaluators/${evaluatorId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  dryRunEvaluator: (
+    projectId: string,
+    payload: {
+      template: string;
+      config: Record<string, unknown>;
+      trace_pk: string;
+      span_pk?: string | null;
+      expected?: unknown;
+    },
+  ) =>
+    request<EvalResult>(`/api/projects/${projectId}/evaluators/dry-run`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   deleteEvaluator: (evaluatorId: string) =>
     request<void>(`/api/evaluators/${evaluatorId}`, { method: "DELETE" }),
   evaluateTrace: (tracePk: string, evaluatorIds: string[], spanPk?: string | null) =>
@@ -209,9 +274,12 @@ export const api = {
     }),
   getExperiment: (experimentId: string) =>
     request<Experiment>(`/api/experiments/${experimentId}`),
-  listExperimentItems: (experimentId: string) =>
-    request<{ items: ExperimentItem[]; total: number }>(
-      `/api/experiments/${experimentId}/items?limit=500`,
+  listExperimentItems: (
+    experimentId: string,
+    params: { limit?: number; offset?: number } = {},
+  ) =>
+    request<ExperimentItemList>(
+      `/api/experiments/${experimentId}/items?limit=${params.limit ?? 100}&offset=${params.offset ?? 0}`,
     ),
   deleteExperiment: (experimentId: string) =>
     request<void>(`/api/experiments/${experimentId}`, { method: "DELETE" }),
@@ -236,6 +304,27 @@ export const api = {
   deleteScore: (scoreId: string) => request<void>(`/api/scores/${scoreId}`, { method: "DELETE" }),
   scoreSummary: (projectId: string, hours = 168) =>
     request<ScoreSummary[]>(`/api/projects/${projectId}/scores/summary?hours=${hours}`),
+
+  // score configs
+  listScoreConfigs: (projectId: string) =>
+    request<ScoreConfig[]>(`/api/projects/${projectId}/score-configs`),
+  putScoreConfig: (
+    projectId: string,
+    payload: {
+      name: string;
+      data_type: ScoreDataType;
+      min_value?: number | null;
+      max_value?: number | null;
+      categories?: string[] | null;
+      description?: string | null;
+    },
+  ) =>
+    request<ScoreConfig>(`/api/projects/${projectId}/score-configs`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  deleteScoreConfig: (projectId: string, configId: string) =>
+    request<void>(`/api/projects/${projectId}/score-configs/${configId}`, { method: "DELETE" }),
 
   // replay
   createReplay: (

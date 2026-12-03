@@ -1,8 +1,24 @@
 import type { LiveEvent } from "./types";
 
 /**
+ * Parse a single SSE event block according to the EventSource spec:
+ * collect every `data:` line, strip one optional leading space, and join with `\n`.
+ */
+export function parseSseBlock(block: string): string | null {
+  const dataLines: string[] = [];
+  for (const rawLine of block.split(/\r?\n/)) {
+    if (rawLine.startsWith("data:")) {
+      const rest = rawLine.slice(5);
+      dataLines.push(rest.startsWith(" ") ? rest.slice(1) : rest);
+    }
+  }
+  return dataLines.length > 0 ? dataLines.join("\n") : null;
+}
+
+/**
  * Fetch-based SSE client using the same-origin session cookie.
- * Reconnects with backoff until aborted.
+ * Reconnects with exponential backoff on network errors / 5xx until aborted,
+ * and stops immediately on terminal auth/not-found errors (401/403/404).
  */
 export function subscribeLive(
   projectId: string,
@@ -24,7 +40,12 @@ export function subscribeLive(
           signal: controller.signal,
         });
         if (response.status === 401) {
+          options.onStatus?.(false);
           window.dispatchEvent(new Event("at-unauthorized"));
+          return;
+        }
+        if (response.status === 403 || response.status === 404) {
+          options.onStatus?.(false);
           return;
         }
         if (!response.ok || !response.body) throw new Error(`SSE ${response.status}`);
@@ -38,13 +59,13 @@ export function subscribeLive(
           const { done, value } = await reader.read();
           if (done) break;
           buffer += decoder.decode(value, { stream: true });
-          const parts = buffer.split("\n\n");
+          const parts = buffer.split(/\r?\n\r?\n/);
           buffer = parts.pop() ?? "";
           for (const part of parts) {
-            const dataLine = part.split("\n").find((line) => line.startsWith("data: "));
-            if (!dataLine) continue;
+            const payload = parseSseBlock(part);
+            if (!payload) continue;
             try {
-              onEvent(JSON.parse(dataLine.slice(6)) as LiveEvent);
+              onEvent(JSON.parse(payload) as LiveEvent);
             } catch {
               /* skip malformed frame */
             }

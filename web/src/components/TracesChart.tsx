@@ -28,8 +28,9 @@ function useElementWidth<T extends HTMLElement>(fallback: number) {
   return [ref, width] as const;
 }
 
-function niceMax(n: number): number {
-  if (n <= 5) return Math.max(2, n);
+export function niceMax(n: number): number {
+  if (!Number.isFinite(n) || n <= 2) return 2;
+  if (n <= 6) return Math.ceil(n / 2) * 2;
   const magnitude = 10 ** Math.floor(Math.log10(n));
   for (const mult of [1, 2, 5, 10]) {
     if (n <= mult * magnitude) return mult * magnitude;
@@ -184,7 +185,7 @@ export function TracesChart({
   }
 
   return (
-    <div className="card relative h-full p-5">
+    <div className="card relative h-full min-w-0 p-5">
       {header}
       <div ref={plotRef} className="relative">
         <svg

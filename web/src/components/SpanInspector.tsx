@@ -86,22 +86,29 @@ export function SpanInspector({
       <nav className="mono flex gap-1 overflow-x-auto border-b border-hairline px-3 pt-1" role="tablist">
         {tabs
           .filter((t) => t.show)
-          .map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              aria-selected={tab === t.id}
-              onClick={() => setTab(t.id)}
-              className={`rounded-t-md px-3 py-1.5 text-xs font-medium transition-colors ${
-                tab === t.id
-                  ? "border-accent text-ink"
-                  : "border-transparent text-ink-muted hover:text-ink-secondary"
-              } ${t.id === "error" ? "text-critical" : ""}`}
-            >
-              {t.label}
-            </button>
-          ))}
+          .map((t) => {
+            const isActive = tab === t.id;
+            const isError = t.id === "error";
+            const tabTone = isError
+              ? isActive
+                ? "border-critical text-critical"
+                : "border-transparent text-critical/75 hover:text-critical"
+              : isActive
+                ? "border-accent text-ink"
+                : "border-transparent text-ink-muted hover:text-ink-secondary";
+            return (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                onClick={() => setTab(t.id)}
+                className={`-mb-px rounded-t-md border-b-2 px-3 py-1.5 text-xs font-medium transition-colors ${tabTone}`}
+              >
+                {t.label}
+              </button>
+            );
+          })}
       </nav>
 
       <div className="panel-scroll flex-1 overflow-y-auto p-4">
@@ -116,7 +123,11 @@ export function SpanInspector({
 
         {tab === "output" &&
           (chatOutput ? (
-            <MessageBubble role={chatOutput.role ?? "assistant"} content={chatOutput.content} />
+            <MessageBubble
+              role={chatOutput.role ?? "assistant"}
+              content={chatOutput.content}
+              toolCalls={chatOutput.tool_calls}
+            />
           ) : span.output != null ? (
             <JsonView value={span.output} maxHeight={480} />
           ) : (
@@ -174,9 +185,13 @@ export function SpanInspector({
           </div>
         )}
 
-        {tab === "scores" && tracePk && <ScoresPanel tracePk={tracePk} spanPk={span.id} />}
+        {tab === "scores" && tracePk && (
+          <ScoresPanel tracePk={tracePk} spanPk={span.id} projectId={projectId} />
+        )}
 
-        {tab === "replay" && projectId && <ReplayPanel span={span} projectId={projectId} />}
+        {tab === "replay" && projectId && (
+          <ReplayPanel key={span.id} span={span} projectId={projectId} />
+        )}
       </div>
 
       {addingToDataset && projectId && tracePk && (

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { AgentBreakdown } from "../components/AgentBreakdown";
 import {
@@ -16,7 +16,15 @@ import { QualityCard } from "../components/QualityCard";
 import { KpiStrip, StatTile, type StatDelta } from "../components/StatTile";
 import { TraceTable } from "../components/TraceTable";
 import { TracesChart } from "../components/TracesChart";
-import { EmptyState, Menu, MenuItem, SearchInput, Spinner } from "../components/ui";
+import {
+  EmptyState,
+  GhostButton,
+  Menu,
+  MenuItem,
+  SearchInput,
+  Spinner,
+  TextInput,
+} from "../components/ui";
 import { api } from "../lib/api";
 import {
   formatCost,
@@ -27,6 +35,7 @@ import {
 } from "../lib/format";
 import { subscribeLive } from "../lib/sse";
 import { windowDeltas } from "../lib/stats";
+import type { TraceSummary } from "../lib/types";
 
 const WINDOWS = [
   { hours: 24, label: "24h" },
@@ -40,6 +49,16 @@ const STATUS_FILTERS = [
   ["error", "Errors"],
   ["running", "Running"],
 ] as const;
+
+const ENV_PRESETS = [
+  ["", "Default (non-experiment)"],
+  ["production", "production"],
+  ["staging", "staging"],
+  ["development", "development"],
+  ["experiment", "experiment"],
+] as const;
+
+const TRACE_PAGE_SIZE = 50;
 
 /** Relative change as a delta chip; `higherIsBetter` decides its color. */
 function relativeDelta(change: number | null, higherIsBetter: boolean): StatDelta | null {
@@ -57,19 +76,56 @@ export function ProjectOverviewPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [params, setParams] = useSearchParams();
-  const search = params.get("q") ?? "";
+  const urlSearch = params.get("q") ?? "";
+  const [searchInput, setSearchInput] = useState(urlSearch);
+  const [debouncedSearch, setDebouncedSearch] = useState(urlSearch);
   const [statusFilter, setStatusFilter] = useState("");
+  const [environment, setEnvironment] = useState(() => params.get("environment") ?? "");
+  const [userId, setUserId] = useState(() => params.get("user_id") ?? "");
+  const [scoreName, setScoreName] = useState(() => params.get("score_name") ?? "");
+  const [scoreMin, setScoreMin] = useState(() => params.get("score_min") ?? "");
+  const [scoreMax, setScoreMax] = useState(() => params.get("score_max") ?? "");
+  const [showFilters, setShowFilters] = useState(
+    () =>
+      Boolean(
+        params.get("environment") ||
+          params.get("user_id") ||
+          params.get("score_name") ||
+          params.get("score_min") ||
+          params.get("score_max"),
+      ),
+  );
   const [hours, setHours] = useState(24);
   const [live, setLive] = useState(false);
   const [compareBase, setCompareBase] = useState<string | null>(null);
   const tableRef = useRef<HTMLDivElement>(null);
 
-  const setSearch = (value: string) => {
-    const next = new URLSearchParams(params);
-    if (value) next.set("q", value);
-    else next.delete("q");
-    setParams(next, { replace: true });
-  };
+  // Sync external URL ?q= changes (e.g. from TopBar search) into local input.
+  useEffect(() => {
+    setSearchInput(urlSearch);
+    setDebouncedSearch(urlSearch);
+  }, [urlSearch]);
+
+  // Debounce trace search by 250ms.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchInput);
+      const current = params.get("q") ?? "";
+      if (searchInput !== current) {
+        const next = new URLSearchParams(params);
+        if (searchInput) next.set("q", searchInput);
+        else next.delete("q");
+        setParams(next, { replace: true });
+      }
+    }, 250);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchInput]);
+
+  const parsedScoreMin =
+    scoreMin.trim() !== "" && Number.isFinite(Number(scoreMin)) ? Number(scoreMin) : undefined;
+  const parsedScoreMax =
+    scoreMax.trim() !== "" && Number.isFinite(Number(scoreMax)) ? Number(scoreMax) : undefined;
 
   const stats = useQuery({
     queryKey: ["stats", projectId, hours],
@@ -79,12 +135,33 @@ export function ProjectOverviewPage() {
     placeholderData: (previous) => previous,
   });
 
-  const traces = useQuery({
-    queryKey: ["traces", projectId, statusFilter, search],
-    queryFn: () =>
-      api.listTraces(projectId!, { status: statusFilter || undefined, q: search || undefined }),
+  const traces = useInfiniteQuery({
+    queryKey: [
+      "traces",
+      projectId,
+      statusFilter,
+      debouncedSearch,
+      environment,
+      userId,
+      scoreName,
+      parsedScoreMin,
+      parsedScoreMax,
+    ],
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) =>
+      api.listTraces(projectId!, {
+        status: statusFilter || undefined,
+        q: debouncedSearch || undefined,
+        environment: environment.trim() || undefined,
+        user_id: userId.trim() || undefined,
+        score_name: scoreName.trim() || undefined,
+        score_min: scoreName.trim() ? parsedScoreMin : undefined,
+        score_max: scoreName.trim() ? parsedScoreMax : undefined,
+        before: pageParam,
+        limit: TRACE_PAGE_SIZE,
+      }),
+    getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
     enabled: !!projectId,
-    placeholderData: (previous) => previous, // no skeleton flash on refetch
   });
 
   const quality = useQuery({
@@ -129,11 +206,51 @@ export function ProjectOverviewPage() {
     }
   };
 
-  const items = traces.data?.items ?? [];
-  const hasAny = useMemo(
-    () => items.length > 0 || statusFilter !== "" || search !== "",
-    [items.length, statusFilter, search],
-  );
+  const items = useMemo(() => {
+    const seen = new Set<string>();
+    const flat: TraceSummary[] = [];
+    for (const page of traces.data?.pages ?? []) {
+      for (const item of page.items) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          flat.push(item);
+        }
+      }
+    }
+    return flat;
+  }, [traces.data]);
+
+  const totalTraces = traces.data?.pages[0]?.total ?? 0;
+
+  const activeFilterCount =
+    (environment.trim() ? 1 : 0) +
+    (userId.trim() ? 1 : 0) +
+    (scoreName.trim() ? 1 : 0);
+
+  const hasFilters =
+    statusFilter !== "" ||
+    debouncedSearch !== "" ||
+    searchInput !== "" ||
+    activeFilterCount > 0;
+
+  const hasAny = items.length > 0 || hasFilters;
+
+  const clearAllFilters = () => {
+    setSearchInput("");
+    setDebouncedSearch("");
+    setStatusFilter("");
+    setEnvironment("");
+    setUserId("");
+    setScoreName("");
+    setScoreMin("");
+    setScoreMax("");
+    const next = new URLSearchParams(params);
+    for (const key of ["q", "environment", "user_id", "score_name", "score_min", "score_max"]) {
+      next.delete(key);
+    }
+    setParams(next, { replace: true });
+  };
+
   const deltas = useMemo(
     () => (stats.data ? windowDeltas(stats.data.buckets) : null),
     [stats.data],
@@ -142,7 +259,8 @@ export function ProjectOverviewPage() {
   if (!projectId) return null;
 
   const windowLabel = WINDOWS.find((w) => w.hours === hours)?.label ?? `${hours}h`;
-  const statusLabel = STATUS_FILTERS.find(([value]) => value === statusFilter)?.[1] ?? "Filter";
+  const statusLabel = STATUS_FILTERS.find(([value]) => value === statusFilter)?.[1] ?? "Status";
+  const scoreNames = (quality.data ?? []).map((s) => s.name);
 
   const actions = (
     <>
@@ -202,58 +320,171 @@ export function ProjectOverviewPage() {
   );
 
   const tableHeader = (
-    <div className="flex flex-wrap items-center gap-2 border-b border-hairline px-5 py-3.5">
-      <h3 className="mono mr-auto text-[13px] text-ink-secondary">
-        Trace Health
-        {traces.data && (
-          <span className="ml-2 text-ink-muted">
-            · {traces.data.total} trace{traces.data.total === 1 ? "" : "s"}
-          </span>
+    <div className="border-b border-hairline">
+      <div className="flex flex-wrap items-center gap-2 px-5 py-3.5">
+        <h3 className="mono mr-auto text-[13px] text-ink-secondary">
+          Trace Health
+          {traces.data && (
+            <span className="ml-2 text-ink-muted">
+              · {totalTraces} trace{totalTraces === 1 ? "" : "s"}
+            </span>
+          )}
+        </h3>
+        <SearchInput
+          placeholder="Search name or trace id…"
+          aria-label="Search traces"
+          value={searchInput}
+          onChange={(e) => setSearchInput(e.target.value)}
+          className="w-full sm:w-60"
+        />
+        <Menu
+          label="Filter by status"
+          triggerClassName={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition-colors hover:bg-surface-3 ${
+            statusFilter
+              ? "border-accent/50 bg-accent-soft text-accent"
+              : "border-hairline bg-surface-2 text-ink"
+          }`}
+          trigger={
+            <>
+              <FilterIcon size={13} />
+              {statusFilter ? statusLabel : "Status"}
+            </>
+          }
+        >
+          {(close) =>
+            STATUS_FILTERS.map(([value, label]) => (
+              <MenuItem
+                key={value}
+                active={statusFilter === value}
+                onSelect={() => {
+                  setStatusFilter(value);
+                  close();
+                }}
+              >
+                {label}
+              </MenuItem>
+            ))
+          }
+        </Menu>
+        <button
+          type="button"
+          aria-expanded={showFilters}
+          onClick={() => setShowFilters((v) => !v)}
+          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition-colors hover:bg-surface-3 ${
+            activeFilterCount > 0 || showFilters
+              ? "border-accent/50 bg-accent-soft text-accent"
+              : "border-hairline bg-surface-2 text-ink"
+          }`}
+        >
+          Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
+        </button>
+        {hasFilters && (
+          <button
+            type="button"
+            onClick={clearAllFilters}
+            className="mono text-xs text-ink-muted hover:text-ink"
+          >
+            Reset
+          </button>
         )}
-      </h3>
-      <SearchInput
-        placeholder="Search name or trace id…"
-        aria-label="Search traces"
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-        className="w-full sm:w-60"
-      />
-      <Menu
-        label="Filter by status"
-        triggerClassName={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition-colors hover:bg-surface-3 ${
-          statusFilter
-            ? "border-accent/50 bg-accent-soft text-accent"
-            : "border-hairline bg-surface-2 text-ink"
-        }`}
-        trigger={
-          <>
-            <FilterIcon size={13} />
-            {statusFilter ? statusLabel : "Filter"}
-          </>
-        }
-      >
-        {(close) =>
-          STATUS_FILTERS.map(([value, label]) => (
-            <MenuItem
-              key={value}
-              active={statusFilter === value}
-              onSelect={() => {
-                setStatusFilter(value);
-                close();
-              }}
+      </div>
+
+      {showFilters && (
+        <div className="grid gap-2.5 border-t border-hairline bg-surface-2/30 px-5 py-3 sm:grid-cols-2 lg:grid-cols-5">
+          <label className="flex flex-col gap-1 text-[11px] text-ink-muted">
+            Environment
+            <select
+              aria-label="Filter by environment"
+              value={environment}
+              onChange={(e) => setEnvironment(e.target.value)}
+              className="mono rounded-lg border border-hairline bg-surface-2 px-2 py-1.5 text-xs text-ink"
             >
-              {label}
-            </MenuItem>
-          ))
-        }
-      </Menu>
+              {ENV_PRESETS.map(([val, label]) => (
+                <option key={val} value={val}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-[11px] text-ink-muted">
+            User ID
+            <TextInput
+              aria-label="Filter by user ID"
+              placeholder="e.g. user-42"
+              value={userId}
+              onChange={(e) => setUserId(e.target.value)}
+              className="mono !py-1.5 !text-xs"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-[11px] text-ink-muted">
+            Score name
+            <TextInput
+              aria-label="Filter by score name"
+              placeholder="e.g. answer_relevance"
+              list={scoreNames.length > 0 ? "overview-score-names" : undefined}
+              value={scoreName}
+              onChange={(e) => setScoreName(e.target.value)}
+              className="mono !py-1.5 !text-xs"
+            />
+            {scoreNames.length > 0 && (
+              <datalist id="overview-score-names">
+                {scoreNames.map((n) => (
+                  <option key={n} value={n} />
+                ))}
+              </datalist>
+            )}
+          </label>
+          <label className="flex flex-col gap-1 text-[11px] text-ink-muted">
+            Score min
+            <TextInput
+              aria-label="Minimum score"
+              type="number"
+              step="any"
+              placeholder="0.0"
+              disabled={!scoreName.trim()}
+              value={scoreMin}
+              onChange={(e) => setScoreMin(e.target.value)}
+              className="mono !py-1.5 !text-xs disabled:opacity-50"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-[11px] text-ink-muted">
+            Score max
+            <TextInput
+              aria-label="Maximum score"
+              type="number"
+              step="any"
+              placeholder="1.0"
+              disabled={!scoreName.trim()}
+              value={scoreMax}
+              onChange={(e) => setScoreMax(e.target.value)}
+              className="mono !py-1.5 !text-xs disabled:opacity-50"
+            />
+          </label>
+        </div>
+      )}
     </div>
   );
 
   return (
     <Layout title="Overview" actions={actions}>
       <div className="flex flex-col gap-5">
-        {stats.data ? (
+        {stats.isError ? (
+          <div
+            role="alert"
+            className="card flex flex-wrap items-center justify-between gap-3 border-critical/40 bg-critical/10 px-4 py-3 text-sm"
+          >
+            <span className="text-critical">
+              Failed to load project stats: {(stats.error as Error)?.message ?? "Request failed"}
+            </span>
+            <GhostButton
+              type="button"
+              className="!py-1 text-xs"
+              onClick={() => void stats.refetch()}
+            >
+              Retry
+            </GhostButton>
+          </div>
+        ) : stats.data ? (
           <KpiStrip>
             <StatTile
               icon={<CheckCircleIcon size={14} />}
@@ -299,7 +530,7 @@ export function ProjectOverviewPage() {
         ) : null}
 
         {stats.data && (
-          <div className="grid gap-5 xl:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
+          <div className="grid grid-cols-[minmax(0,1fr)] gap-5 xl:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
             <TracesChart buckets={stats.data.buckets} controls={windowMenu} />
             <AgentBreakdown
               traces={recent.data?.items ?? []}
@@ -311,12 +542,23 @@ export function ProjectOverviewPage() {
         {quality.data && <QualityCard summaries={quality.data} />}
 
         <div ref={tableRef} className="scroll-mt-20">
-          {traces.isLoading ? (
+          {traces.isError ? (
+            <EmptyState title="Could not load traces">
+              <p role="alert" className="mt-1 text-critical">
+                {(traces.error as Error)?.message ?? "Request failed"}
+              </p>
+              <div className="mt-4 flex justify-center">
+                <GhostButton type="button" onClick={() => void traces.refetch()}>
+                  Retry
+                </GhostButton>
+              </div>
+            </EmptyState>
+          ) : traces.isLoading ? (
             <Spinner label="Loading traces…" />
           ) : items.length === 0 && !hasAny ? (
             <OnboardingEmptyState projectId={projectId} />
           ) : (
-            <div style={{ opacity: traces.isFetching && !traces.isLoading ? 0.75 : 1 }}>
+            <div style={{ opacity: traces.isFetching && !traces.isLoading && !traces.isFetchingNextPage ? 0.75 : 1 }}>
               <TraceTable
                 traces={items}
                 projectId={projectId}
@@ -328,6 +570,21 @@ export function ProjectOverviewPage() {
                 <p className="mono mt-3 text-center text-xs text-ink-muted">
                   No traces match the current filters
                 </p>
+              )}
+              {traces.hasNextPage && (
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+                  <span className="mono text-xs text-ink-muted tabular-nums">
+                    Showing {items.length} of {totalTraces} traces
+                  </span>
+                  <GhostButton
+                    type="button"
+                    className="!py-1.5 text-xs"
+                    disabled={traces.isFetchingNextPage}
+                    onClick={() => void traces.fetchNextPage()}
+                  >
+                    {traces.isFetchingNextPage ? "Loading more…" : "Load more"}
+                  </GhostButton>
+                </div>
               )}
             </div>
           )}
@@ -343,7 +600,7 @@ function OnboardingEmptyState({ projectId }: { projectId: string }) {
       <div className="mt-2 text-left">
         <p className="mb-2">Create an API key in Settings, then send your first trace:</p>
         <pre className="mono overflow-x-auto rounded-lg border border-hairline bg-surface-2 p-3 text-left text-[11px] leading-relaxed text-ink-secondary">
-          {`pip install agent-tracer-sdk
+          {`pip install -e sdk
 
 from agent_tracer import AgentTracer
 tracer = AgentTracer(api_key="at_…")

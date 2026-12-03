@@ -8,6 +8,9 @@ import {
   ClockIcon,
   CoinIcon,
   CompareIcon,
+  DatabaseIcon,
+  FlaskIcon,
+  GaugeIcon,
   KeyIcon,
   LogoMark,
   MoonIcon,
@@ -63,7 +66,22 @@ const FEATURES: Array<{ icon: ReactNode; title: string; body: string }> = [
   {
     icon: <ShareIcon size={16} />,
     title: "Read-only share links",
-    body: "Send a teammate a revocable, optionally expiring link. No account needed to view it.",
+    body: "Send a teammate a revocable, expiring link showing aggregate trace metrics. No account needed to view it.",
+  },
+  {
+    icon: <DatabaseIcon size={16} />,
+    title: "Datasets",
+    body: "Curate golden test cases from production spans, JSONL/CSV imports, or the SDK to build regression suites.",
+  },
+  {
+    icon: <GaugeIcon size={16} />,
+    title: "Evaluators",
+    body: "Score runs with deterministic checks, tool-trajectory assertions, or rubric-driven LLM-as-judge evaluators.",
+  },
+  {
+    icon: <FlaskIcon size={16} />,
+    title: "Experiments",
+    body: "Run prompt or model variants across a dataset and compare paired deltas with bootstrap confidence intervals.",
   },
   {
     icon: <CoinIcon size={16} />,
@@ -105,7 +123,7 @@ export function LandingPage() {
     return { total, errors, cost, p95, deltas: windowDeltas(LANDING_BUCKETS) };
   }, []);
 
-  const showDemo = !import.meta.env.VITE_API_BASE_URL;
+  const showDemo = import.meta.env.DEV || import.meta.env.VITE_SHOW_DEMO_CREDENTIALS === "true";
 
   return (
     <div className="min-h-full bg-page text-ink">
@@ -149,7 +167,7 @@ export function LandingPage() {
         <section className="dot-grid border-b border-hairline">
           <div className="mx-auto max-w-4xl px-4 pt-16 pb-12 text-center sm:px-6 sm:pt-24">
             <p className="mono mb-5 inline-flex items-center gap-2 rounded-full border border-hairline bg-surface-1 px-3 py-1 text-[12px] text-ink-secondary">
-              <span className="live-dot" aria-hidden /> Open-source agent observability
+              <span className="live-dot h-1.5 w-1.5 rounded-full bg-accent" aria-hidden /> Open-source agent observability
             </p>
             <h1 className="text-4xl leading-[1.08] font-semibold tracking-tight sm:text-6xl">
               See exactly what your <span className="text-accent">agents</span> did.

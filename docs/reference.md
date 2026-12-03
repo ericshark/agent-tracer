@@ -39,9 +39,12 @@ below.
 5. **Compare** — back on the trace list, press _Compare_ on the failed run, then
    on a successful one. The diff aligns both span trees and shows what changed:
    status flips, missing steps, output/input drift, latency/token/cost deltas.
-6. **Share** — from a trace, _Share → Create link_ mints a revocable, optionally
-   expiring read-only URL (`/share/<256-bit-token>`) that renders the full trace
-   without an account.
+6. **Share** — from a trace, _Share → Create link_ mints a revocable, expiring
+   read-only URL (`/share#<256-bit-token>`) with a mandatory expiry (24 hours,
+   7 days, or 30 days). The token stays in the URL fragment and the public view
+   exposes aggregate trace metrics only (duration, span count, error count, LLM
+   calls, and token totals — no prompts, outputs, or spans) without requiring an
+   account.
 
 ## Local development (without Docker)
 
@@ -344,7 +347,9 @@ Production behavior:
 - passwords hashed with Argon2id; API keys stored as SHA-256 hashes (shown once)
 - Revocable eight-hour browser sessions in HttpOnly cookies; auth endpoints rate-limited per IP
 - replay provider keys encrypted at rest (Fernet key derived from `SECRET_KEY`)
-- share links are 256-bit random tokens, revocable, optionally expiring
+- share links use 256-bit random tokens passed in the URL fragment (`/share#<token>`),
+  require an explicit expiry, can be revoked at any time, and expose aggregate trace
+  metrics only
 - ingest payloads validated and size-capped (10 MiB / 1000 spans per batch,
   oversized individual values truncated)
 - security headers + restrictive CORS; `/healthz` (liveness) and `/readyz`

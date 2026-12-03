@@ -63,8 +63,9 @@ export function formatDateTime(iso: string): string {
 }
 
 /** Compact rendering of a score value: 0–1 numbers keep two decimals. */
-export function formatScore(value: number | string | null | undefined): string {
+export function formatScore(value: number | string | boolean | null | undefined): string {
   if (value === null || value === undefined) return "—";
+  if (typeof value === "boolean") return value ? "true" : "false";
   if (typeof value === "string") return value;
   if (Number.isInteger(value)) return String(value);
   return Math.abs(value) < 10 ? value.toFixed(2) : value.toFixed(1);

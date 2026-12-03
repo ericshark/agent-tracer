@@ -13,7 +13,7 @@
   --surface-3: #2c312c;
   --text-primary: #e8ebe6;
   --text-secondary: #a3a8a0;
-  --text-muted: #6f756c;
+  --text-muted: #8b9288;
   --grid: #262a26;
   --baseline: #353a35;
   --hairline: rgba(255, 255, 255, 0.07);
@@ -50,7 +50,7 @@
   --surface-3: #e3e6df;
   --text-primary: #121512;
   --text-secondary: #4b5149;
-  --text-muted: #7c8279;
+  --text-muted: #5e645c;
   --grid: #e3e6df;
   --baseline: #c9cdc4;
   --hairline: rgba(18, 21, 18, 0.09);
@@ -188,6 +188,11 @@ input,
 select,
 textarea {
   accent-color: var(--accent);
+}
+
+:where(a, button, input, select, textarea, summary, [role="treeitem"], [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 @keyframes pulse-dot {

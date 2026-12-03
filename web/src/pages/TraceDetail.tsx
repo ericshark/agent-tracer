@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useParams } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { ShareIcon } from "../components/icons";
 import { Layout } from "../components/Layout";
@@ -9,7 +9,15 @@ import { ShareModal } from "../components/ShareModal";
 import { MetricRow } from "../components/StatTile";
 import { SpanInspector } from "../components/SpanInspector";
 import { Waterfall } from "../components/Waterfall";
-import { GhostButton, Spinner, StatusBadge } from "../components/ui";
+import {
+  EmptyState,
+  GhostButton,
+  LinkButton,
+  Modal,
+  PrimaryButton,
+  Spinner,
+  StatusBadge,
+} from "../components/ui";
 import { api } from "../lib/api";
 import { formatCost, formatDuration, formatTokens } from "../lib/format";
 import { pickDefaultSpan } from "../lib/spanTree";
@@ -18,15 +26,33 @@ import type { Span } from "../lib/types";
 
 export function TraceDetailPage() {
   const { projectId, tracePk } = useParams<{ projectId: string; tracePk: string }>();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [selectedSpanId, setSelectedSpanId] = useState<string | null>(null);
   const [sharing, setSharing] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  // Reset selected span when navigating to a different trace.
+  useEffect(() => {
+    setSelectedSpanId(null);
+  }, [tracePk]);
 
   const trace = useQuery({
     queryKey: ["trace", tracePk],
     queryFn: () => api.getTrace(tracePk!),
     enabled: !!tracePk,
     placeholderData: (previous) => previous,
+  });
+
+  const remove = useMutation({
+    mutationFn: () => api.deleteTrace(tracePk!),
+    onSuccess: () => {
+      if (projectId) {
+        void queryClient.invalidateQueries({ queryKey: ["traces", projectId] });
+        void queryClient.invalidateQueries({ queryKey: ["stats", projectId] });
+      }
+      navigate(`/projects/${projectId}`);
+    },
   });
 
   // Follow live updates while this trace is running.
@@ -52,6 +78,21 @@ export function TraceDetailPage() {
   const selectedSpan: Span | null =
     spans.find((s) => s.id === selectedSpanId) ?? null;
 
+  if (trace.isError) {
+    return (
+      <Layout title="Trace">
+        <EmptyState title="Could not load trace">
+          <p className="mt-1">{(trace.error as Error)?.message ?? "This trace may have been deleted."}</p>
+          <div className="mt-4 flex justify-center gap-2">
+            <LinkButton to={`/projects/${projectId}`} variant="ghost">
+              ← Back to overview
+            </LinkButton>
+          </div>
+        </EmptyState>
+      </Layout>
+    );
+  }
+
   if (trace.isLoading || !trace.data) {
     return (
       <Layout title="Trace">
@@ -66,10 +107,21 @@ export function TraceDetailPage() {
     <Layout
       title="Trace"
       actions={
-        <GhostButton onClick={() => setSharing(true)} className="!py-1 text-xs">
-          <ShareIcon size={13} />
-          Share
-        </GhostButton>
+        <div className="flex items-center gap-2">
+          <GhostButton onClick={() => setSharing(true)} className="!py-1 text-xs">
+            <ShareIcon size={13} />
+            Share
+          </GhostButton>
+          <GhostButton
+            onClick={() => {
+              remove.reset();
+              setConfirmDelete(true);
+            }}
+            className="!py-1 text-xs hover:!text-critical"
+          >
+            Delete
+          </GhostButton>
+        </div>
       }
     >
       <nav className="mono mb-3 text-[11px] text-ink-muted">
@@ -102,7 +154,7 @@ export function TraceDetailPage() {
         />
       </div>
 
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-5 xl:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
         <div className="min-w-0">
           <Waterfall
             spans={spans}
@@ -122,6 +174,43 @@ export function TraceDetailPage() {
       </div>
 
       {sharing && tracePk && <ShareModal tracePk={tracePk} onClose={() => setSharing(false)} />}
+
+      {confirmDelete && (
+        <Modal
+          title="Delete trace"
+          onClose={() => {
+            if (!remove.isPending) setConfirmDelete(false);
+          }}
+        >
+          <p className="text-sm text-ink-secondary">
+            Permanently delete trace <span className="mono text-ink">{data.name}</span> (
+            <span className="mono text-ink">{data.trace_id.slice(0, 12)}</span>) and all of its
+            spans and scores?
+          </p>
+          {remove.isError && (
+            <p role="alert" className="mt-3 text-xs text-critical">
+              {(remove.error as Error).message}
+            </p>
+          )}
+          <div className="mt-5 flex justify-end gap-2">
+            <GhostButton
+              type="button"
+              disabled={remove.isPending}
+              onClick={() => setConfirmDelete(false)}
+            >
+              Cancel
+            </GhostButton>
+            <PrimaryButton
+              type="button"
+              disabled={remove.isPending}
+              onClick={() => remove.mutate()}
+              className="!bg-critical !text-white hover:!bg-critical/90"
+            >
+              {remove.isPending ? "Deleting…" : "Delete trace"}
+            </PrimaryButton>
+          </div>
+        </Modal>
+      )}
     </Layout>
   );
 }

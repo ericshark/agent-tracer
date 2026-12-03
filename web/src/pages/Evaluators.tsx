@@ -1,12 +1,21 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { PlusIcon } from "../components/icons";
 import { Layout } from "../components/Layout";
-import { EmptyState, Modal, PrimaryButton, Spinner, TextInput } from "../components/ui";
+import { scoreTone } from "../components/Scores";
+import {
+  EmptyState,
+  GhostButton,
+  Modal,
+  PrimaryButton,
+  Spinner,
+  TextInput,
+} from "../components/ui";
 import { api } from "../lib/api";
-import type { EvaluatorTemplate, TemplateParam } from "../lib/types";
+import { formatScore } from "../lib/format";
+import type { EvalResult, Evaluator, EvaluatorTemplate, TemplateParam } from "../lib/types";
 
 const KIND_LABEL: Record<EvaluatorTemplate["kind"], string> = {
   code: "Deterministic",
@@ -29,38 +38,78 @@ function parseParam(param: TemplateParam, raw: string): unknown {
   return raw;
 }
 
-function CreateModal({
+/** Existing saved config → initial text/flag state for edit mode. */
+function configToFormState(
+  template: EvaluatorTemplate | undefined,
+  config: Record<string, unknown> | undefined,
+): { values: Record<string, string>; flags: Record<string, boolean> } {
+  const values: Record<string, string> = {};
+  const flags: Record<string, boolean> = {};
+  if (!template || !config) return { values, flags };
+
+  for (const param of template.params) {
+    if (!(param.name in config)) continue;
+    const val = config[param.name];
+    if (val === undefined || val === null) continue;
+    if (param.type === "boolean") {
+      flags[param.name] = Boolean(val);
+    } else if (param.type === "string_list" && Array.isArray(val)) {
+      values[param.name] = val.join(", ");
+    } else if (param.type === "json") {
+      values[param.name] = typeof val === "string" ? val : JSON.stringify(val, null, 2);
+    } else {
+      values[param.name] = String(val);
+    }
+  }
+  return { values, flags };
+}
+
+function EvaluatorModal({
   projectId,
   templates,
+  editing,
   onClose,
 }: {
   projectId: string;
   templates: EvaluatorTemplate[];
+  editing?: Evaluator | null;
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
-  const [templateKey, setTemplateKey] = useState(templates[0]?.key ?? "");
-  const [name, setName] = useState("");
-  const [values, setValues] = useState<Record<string, string>>({});
-  const [flags, setFlags] = useState<Record<string, boolean>>({});
+  const initialTemplateKey = editing?.template ?? templates[0]?.key ?? "";
+  const initialTemplate = templates.find((t) => t.key === initialTemplateKey);
+  const initialForm = useMemo(
+    () => configToFormState(initialTemplate, editing?.config),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
+  const [templateKey, setTemplateKey] = useState(initialTemplateKey);
+  const [name, setName] = useState(editing?.name ?? "");
+  const [values, setValues] = useState<Record<string, string>>(initialForm.values);
+  const [flags, setFlags] = useState<Record<string, boolean>>(initialForm.flags);
   const [formError, setFormError] = useState<string | null>(null);
+
+  // Dry-run state
+  const [tracePk, setTracePk] = useState("");
+  const [expected, setExpected] = useState("");
+  const [dryRunResult, setDryRunResult] = useState<EvalResult | null>(null);
+
   const template = templates.find((t) => t.key === templateKey);
 
-  const create = useMutation({
-    mutationFn: (config: Record<string, unknown>) =>
-      api.createEvaluator(projectId, {
-        name: name.trim() || templateKey,
-        template: templateKey,
-        config,
-      }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["evaluators", projectId] });
-      onClose();
-    },
+  const recentTraces = useQuery({
+    queryKey: ["traces", projectId, "dry-run-picker"],
+    queryFn: () => api.listTraces(projectId, { limit: 25 }),
   });
 
-  const submit = () => {
-    if (!template) return;
+  useEffect(() => {
+    if (!tracePk && recentTraces.data?.items.length) {
+      setTracePk(recentTraces.data.items[0].id);
+    }
+  }, [tracePk, recentTraces.data]);
+
+  const buildConfig = (): Record<string, unknown> | null => {
+    if (!template) return null;
     const config: Record<string, unknown> = {};
     try {
       for (const param of template.params) {
@@ -73,25 +122,79 @@ function CreateModal({
       }
     } catch {
       setFormError("One of the JSON fields is not valid JSON.");
-      return;
+      return null;
     }
     setFormError(null);
-    create.mutate(config);
+    return config;
+  };
+
+  const save = useMutation({
+    mutationFn: (config: Record<string, unknown>) =>
+      editing
+        ? api.updateEvaluator(editing.id, {
+            name: name.trim() || editing.name,
+            config,
+          })
+        : api.createEvaluator(projectId, {
+            name: name.trim() || templateKey,
+            template: templateKey,
+            config,
+          }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["evaluators", projectId] });
+      onClose();
+    },
+  });
+
+  const dryRun = useMutation({
+    mutationFn: (config: Record<string, unknown>) => {
+      let parsedExpected: unknown = undefined;
+      if (expected.trim() !== "") {
+        try {
+          parsedExpected = JSON.parse(expected);
+        } catch {
+          parsedExpected = expected;
+        }
+      }
+      return api.dryRunEvaluator(projectId, {
+        template: templateKey,
+        config,
+        trace_pk: tracePk,
+        expected: parsedExpected,
+      });
+    },
+    onSuccess: (res) => setDryRunResult(res),
+  });
+
+  const submit = () => {
+    const config = buildConfig();
+    if (!config) return;
+    save.mutate(config);
+  };
+
+  const runDryTest = () => {
+    if (!tracePk) return;
+    const config = buildConfig();
+    if (!config) return;
+    setDryRunResult(null);
+    dryRun.mutate(config);
   };
 
   return (
-    <Modal title="New evaluator" onClose={onClose} wide>
+    <Modal title={editing ? `Edit evaluator · ${editing.name}` : "New evaluator"} onClose={onClose} wide>
       <div className="flex flex-col gap-3">
         <label className="flex flex-col gap-1 text-xs text-ink-muted">
           Type
           <select
             value={templateKey}
+            disabled={!!editing}
             onChange={(event) => {
               setTemplateKey(event.target.value);
               setValues({});
               setFlags({});
+              setDryRunResult(null);
             }}
-            className="mono rounded-lg border border-hairline bg-surface-2 px-2 py-1.5 text-sm text-ink"
+            className="mono rounded-lg border border-hairline bg-surface-2 px-2 py-1.5 text-sm text-ink disabled:opacity-60"
           >
             {(["code", "trajectory", "llm_judge"] as const).map((kind) => (
               <optgroup key={kind} label={KIND_LABEL[kind]}>
@@ -160,7 +263,7 @@ function CreateModal({
                   onChange={(event) =>
                     setValues((prev) => ({ ...prev, [param.name]: event.target.value }))
                   }
-                  className="mono rounded-lg border border-hairline bg-page p-2 text-xs text-ink-secondary focus:border-accent/60 focus:outline-none"
+                  className="mono rounded-lg border border-hairline bg-page p-2 text-xs text-ink-secondary focus:border-accent/60"
                 />
               ) : (
                 <TextInput
@@ -181,13 +284,98 @@ function CreateModal({
             </label>
           ),
         )}
-        <div className="flex items-center gap-2">
-          <PrimaryButton onClick={submit} disabled={create.isPending || !template}>
-            {create.isPending ? "Saving…" : "Create evaluator"}
+
+        {/* --------------------------------------------------------- Dry Run */}
+        <div className="mt-1 rounded-lg border border-hairline bg-surface-2/40 p-3">
+          <p className="mono text-[11px] font-medium text-ink-secondary">Dry run on a recent trace</p>
+          <p className="mt-0.5 text-[11px] text-ink-muted">
+            Test this configuration against a recorded trace without saving any score.
+          </p>
+          <div className="mt-2.5 flex flex-col gap-2">
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-ink-muted">
+                Trace
+                <select
+                  aria-label="Dry run trace"
+                  value={tracePk}
+                  onChange={(e) => setTracePk(e.target.value)}
+                  disabled={recentTraces.isLoading || (recentTraces.data?.items.length ?? 0) === 0}
+                  className="mono rounded-lg border border-hairline bg-surface-2 px-2 py-1.5 text-xs text-ink"
+                >
+                  {(recentTraces.data?.items ?? []).length === 0 ? (
+                    <option value="">No traces available</option>
+                  ) : (
+                    recentTraces.data!.items.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} · {t.trace_id.slice(0, 8)} ({t.status})
+                      </option>
+                    ))
+                  )}
+                </select>
+              </label>
+              <GhostButton
+                type="button"
+                className="!py-1.5 text-xs"
+                disabled={!tracePk || dryRun.isPending || !template}
+                onClick={runDryTest}
+              >
+                {dryRun.isPending ? "Running…" : "Dry run"}
+              </GhostButton>
+            </div>
+            <label className="flex flex-col gap-1 text-xs text-ink-muted">
+              Expected output (optional{template?.needs_expected ? ", required by this template" : ""})
+              <TextInput
+                aria-label="Expected output"
+                value={expected}
+                onChange={(e) => setExpected(e.target.value)}
+                placeholder="Plain text or JSON expected output"
+                className="mono !text-xs"
+              />
+            </label>
+            {dryRun.isError && (
+              <p role="alert" className="text-xs text-critical">
+                {(dryRun.error as Error).message}
+              </p>
+            )}
+            {dryRunResult && (
+              <div className="rounded-md border border-hairline bg-page px-3 py-2 text-xs">
+                {dryRunResult.error ? (
+                  <p role="alert" className="mono text-critical">
+                    Error: {dryRunResult.error}
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="mono text-ink-muted">Result ({dryRunResult.data_type}):</span>
+                    <span
+                      className={`mono font-medium tabular-nums ${scoreTone(
+                        typeof dryRunResult.value === "boolean"
+                          ? dryRunResult.value
+                            ? 1
+                            : 0
+                          : dryRunResult.value,
+                      )}`}
+                    >
+                      {formatScore(dryRunResult.value)}
+                    </span>
+                  </div>
+                )}
+                {dryRunResult.comment && (
+                  <p className="mt-1 whitespace-pre-wrap text-ink-secondary">
+                    {dryRunResult.comment}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 pt-1">
+          <PrimaryButton onClick={submit} disabled={save.isPending || !template}>
+            {save.isPending ? "Saving…" : editing ? "Save changes" : "Create evaluator"}
           </PrimaryButton>
-          {(formError || create.isError) && (
-            <span className="text-xs text-critical">
-              {formError ?? (create.error as Error).message}
+          {(formError || save.isError) && (
+            <span role="alert" className="text-xs text-critical">
+              {formError ?? (save.error as Error).message}
             </span>
           )}
         </div>
@@ -200,6 +388,7 @@ export function EvaluatorsPage() {
   const { projectId } = useParams<{ projectId: string }>();
   const queryClient = useQueryClient();
   const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<Evaluator | null>(null);
 
   const templates = useQuery({ queryKey: ["evaluator-templates"], queryFn: api.listTemplates });
   const evaluators = useQuery({
@@ -230,6 +419,14 @@ export function EvaluatorsPage() {
         </PrimaryButton>
       }
     >
+      {remove.isError && (
+        <p
+          role="alert"
+          className="mb-4 rounded-lg border border-critical/40 bg-critical/10 px-3 py-2 text-xs text-critical"
+        >
+          {(remove.error as Error).message}
+        </p>
+      )}
       {evaluators.isLoading ? (
         <Spinner label="Loading evaluators…" />
       ) : (evaluators.data ?? []).length === 0 ? (
@@ -262,6 +459,14 @@ export function EvaluatorsPage() {
                       {KIND_LABEL[template.kind]}
                     </span>
                   )}
+                  <GhostButton
+                    type="button"
+                    className="!px-2 !py-1 text-xs"
+                    disabled={!templates.data}
+                    onClick={() => setEditing(evaluator)}
+                  >
+                    Edit
+                  </GhostButton>
                   <button
                     type="button"
                     aria-label={`Delete evaluator ${evaluator.name}`}
@@ -277,10 +482,19 @@ export function EvaluatorsPage() {
         </div>
       )}
       {creating && projectId && templates.data && (
-        <CreateModal
+        <EvaluatorModal
           projectId={projectId}
           templates={templates.data}
           onClose={() => setCreating(false)}
+        />
+      )}
+      {editing && projectId && templates.data && (
+        <EvaluatorModal
+          key={editing.id}
+          projectId={projectId}
+          templates={templates.data}
+          editing={editing}
+          onClose={() => setEditing(null)}
         />
       )}
     </Layout>

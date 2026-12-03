@@ -8,8 +8,8 @@ Mark a phase `[x]` only when every task in its phase file is `[x]`, all verifica
 
 | Status | Phase | Spec | DB Migrations | Commit | Notes |
 |---|---|---|---|---|---|
-| `[ ]` | Phase 1 — Quick Wins, Bug Fixes, A11y & Built-In UI Unlocks | [phase-1-quick-wins.md](phase-1-quick-wins.md) | None | — | Ready to start |
-| `[ ]` | Phase 2 — Production Hardening, Concurrency, Scale & SDK Reliability | [phase-2-hardening.md](phase-2-hardening.md) | None | — | Blocked by Phase 1 |
+| `[x]` | Phase 1 — Quick Wins, Bug Fixes, A11y & Built-In UI Unlocks | [phase-1-quick-wins.md](phase-1-quick-wins.md) | None | recorded in git log | Complete (2026-12-03) |
+| `[ ]` | Phase 2 — Production Hardening, Concurrency, Scale & SDK Reliability | [phase-2-hardening.md](phase-2-hardening.md) | None | — | Ready to start |
 | `[ ]` | Phase 3 — DX & Ecosystem (Auto-Instrument, OTLP Proto, Redaction, CI CLI, TS SDK) | [phase-3-ecosystem.md](phase-3-ecosystem.md) | None | — | Blocked by Phase 2 |
 | `[ ]` | Phase 4 — Flagship Platform (Sessions, Gemini/Playground, Online Evals & Alerts, FTS, RBAC) | [phase-4-platform.md](phase-4-platform.md) | Yes (3 Alembic revisions) | — | Blocked by Phase 3 |
 
@@ -63,3 +63,4 @@ Every agent picking up work from this roadmap follows these steps in order:
 ## Handoff Log
 
 - **2026-12-03 — Roadmap initialized (baseline `5b3d2cf`):** All 138 existing tests pass (84 server, 27 SDK, 27 web), `ruff` clean, `vite build` clean, `npm audit` 0 vulnerabilities. Ready for Phase 1.
+- **2026-12-03 — Phase 1 completed:** Fixed production landing demo-credential leak, hero `.live-dot`, added Datasets/Evaluators/Experiments feature cards, `ErrorBoundary` + 404 view, `ReplayPanel` span key reset, `SpanInspector` active tab border + inline "Run evaluators" modal, `JsonView` Anthropic/OpenAI `tool_calls` rendering, `TraceDetail` error state/span reset/delete modal, `TracesChart` integer Y-axis ticks, `TraceTable` `whitespace-nowrap`, SVG favicon, and SSE terminal 403/404 handling + multi-line `data:` concatenation. Surfaced full Settings CRUD (Project settings, API key scopes, Model Prices, Score Configs + typed `ScoresPanel`, mutation error banners, confirm modals), Evaluators Edit + Dry Run, and Overview debounced search/filters/keyset pagination + ExperimentDetail pagination. Upgraded WCAG 2.2 AA accessibility (`Waterfall` `role="tree"`/`treeitem` keyboard navigation, `Modal` focus trap/restoration, `Menu` arrow/Home/End keys, safe `CopyButton`, `--text-muted` contrast + `:focus-visible`). Fixed mobile grid overflow (`grid-cols-[minmax(0,1fr)]`) on Overview & TraceDetail caught by Playwright. Updated `README.md`, `docs/reference.md`, and added `SECURITY.md` and `.github/dependabot.yml`. No new env vars (`VITE_SHOW_DEMO_CREDENTIALS` is optional for opt-in preview banners), no DB migrations. All gates green: 84 server + 27 SDK + 41 web tests, `ruff`, `pip check`, `tsc -b && vite build`, and headless Playwright desktop + mobile verification. Ready for Phase 2.

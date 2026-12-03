@@ -8,7 +8,9 @@ import {
 } from "react-router-dom";
 import { lazy, Suspense, type ReactNode } from "react";
 
-import { Spinner } from "./components/ui";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { LogoMark } from "./components/icons";
+import { LinkButton, Spinner } from "./components/ui";
 import { AuthProvider, useAuth } from "./state/auth";
 
 // Route-level code splitting: each page ships as its own chunk.
@@ -67,13 +69,38 @@ function RequireAuth({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
+function NotFoundPage() {
+  return (
+    <main className="dot-grid grid min-h-screen place-items-center bg-page px-4 py-10 text-ink">
+      <div className="card w-full max-w-md p-6 text-center shadow-2xl">
+        <div className="mb-4 flex items-center justify-center gap-2 text-ink">
+          <LogoMark size={22} className="text-accent" />
+          <span className="mono text-sm font-medium">agent-tracer</span>
+        </div>
+        <p className="mono text-xs text-accent">404</p>
+        <h1 className="mt-1 text-xl font-semibold text-ink">Page not found</h1>
+        <p className="mt-2 text-sm text-ink-secondary">
+          The page you requested does not exist or may have been moved.
+        </p>
+        <div className="mt-5 flex flex-wrap justify-center gap-2">
+          <LinkButton to="/">Return home</LinkButton>
+          <LinkButton to="/projects" variant="ghost">
+            Open dashboard
+          </LinkButton>
+        </div>
+      </div>
+    </main>
+  );
+}
+
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
         <BrowserRouter>
-          <Suspense fallback={<PageFallback />}>
-          <Routes>
+          <ErrorBoundary>
+            <Suspense fallback={<PageFallback />}>
+              <Routes>
             <Route path="/" element={<LandingPage />} />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/share" element={<SharePage />} />
@@ -166,9 +193,10 @@ export default function App() {
                 </RequireAuth>
               }
             />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
-          </Suspense>
+                <Route path="*" element={<NotFoundPage />} />
+              </Routes>
+            </Suspense>
+          </ErrorBoundary>
         </BrowserRouter>
       </AuthProvider>
     </QueryClientProvider>

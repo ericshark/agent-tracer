@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 
 import { formatDuration } from "../lib/format";
 import { buildSpanTree, timeExtent, type SpanNode } from "../lib/spanTree";
@@ -20,6 +20,7 @@ export function Waterfall({
   onSelect: (span: Span) => void;
 }) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const roots = useMemo(() => buildSpanTree(spans), [spans]);
   const extent = useMemo(() => timeExtent(spans), [spans]);
   const total = extent.end - extent.start;
@@ -52,6 +53,73 @@ export function Waterfall({
     });
   };
 
+  const focusNode = (target: SpanNode) => {
+    onSelect(target.span);
+    rowRefs.current.get(target.span.id)?.focus();
+  };
+
+  const activeId = visible.some((n) => n.span.id === selectedId)
+    ? selectedId
+    : (visible[0]?.span.id ?? null);
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>, index: number, node: SpanNode) => {
+    const span = node.span;
+    const hasChildren = node.children.length > 0;
+    const isCollapsed = collapsed.has(span.span_id);
+
+    switch (event.key) {
+      case "ArrowDown": {
+        event.preventDefault();
+        const next = visible[index + 1];
+        if (next) focusNode(next);
+        break;
+      }
+      case "ArrowUp": {
+        event.preventDefault();
+        const prev = visible[index - 1];
+        if (prev) focusNode(prev);
+        break;
+      }
+      case "ArrowRight": {
+        event.preventDefault();
+        if (hasChildren && isCollapsed) {
+          toggle(span.span_id);
+        } else if (hasChildren && !isCollapsed) {
+          const firstChild = node.children[0];
+          if (firstChild) focusNode(firstChild);
+        }
+        break;
+      }
+      case "ArrowLeft": {
+        event.preventDefault();
+        if (hasChildren && !isCollapsed) {
+          toggle(span.span_id);
+        } else if (span.parent_span_id) {
+          const parent = visible.find((n) => n.span.span_id === span.parent_span_id);
+          if (parent) focusNode(parent);
+        }
+        break;
+      }
+      case "Home": {
+        event.preventDefault();
+        if (visible[0]) focusNode(visible[0]);
+        break;
+      }
+      case "End": {
+        event.preventDefault();
+        const last = visible[visible.length - 1];
+        if (last) focusNode(last);
+        break;
+      }
+      case "Enter":
+      case " ": {
+        event.preventDefault();
+        onSelect(span);
+        break;
+      }
+    }
+  };
+
   return (
     <div className="card overflow-hidden">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-hairline px-5 py-3">
@@ -67,8 +135,8 @@ export function Waterfall({
       </div>
 
       <div className="overflow-x-auto">
-        <div className="min-w-[640px]">
-          {visible.map((node) => {
+        <div className="min-w-[640px]" role="tree" aria-label="Execution timeline">
+          {visible.map((node, index) => {
             const span = node.span;
             const start = new Date(span.started_at).getTime();
             const end = span.ended_at ? new Date(span.ended_at).getTime() : extent.end;
@@ -80,26 +148,34 @@ export function Waterfall({
             const running = span.status === "running";
 
             return (
-              <button
+              <div
                 key={span.span_id}
-                type="button"
+                ref={(el) => {
+                  if (el) rowRefs.current.set(span.id, el);
+                  else rowRefs.current.delete(span.id);
+                }}
+                role="treeitem"
+                tabIndex={span.id === activeId ? 0 : -1}
+                aria-selected={isSelected}
+                aria-level={node.depth + 1}
+                aria-expanded={hasChildren ? !isCollapsed : undefined}
                 onClick={() => onSelect(span)}
-                aria-pressed={isSelected}
-                className={`grid w-full grid-cols-[minmax(220px,300px)_1fr] items-center gap-2 border-b border-hairline px-3 text-left transition-colors last:border-0 ${
+                onKeyDown={(event) => handleKeyDown(event, index, node)}
+                className={`grid w-full cursor-pointer grid-cols-[minmax(220px,300px)_1fr] items-center gap-2 border-b border-hairline px-3 text-left transition-colors last:border-0 ${
                   isSelected ? "bg-accent-soft shadow-[inset_2px_0_0_var(--accent)]" : "hover:bg-surface-2/60"
                 }`}
                 style={{ height: ROW_HEIGHT }}
               >
                 {/* tree cell */}
-                <span
+                <div
                   className="flex min-w-0 items-center gap-1.5"
                   style={{ paddingLeft: node.depth * 16 }}
                 >
                   {hasChildren ? (
-                    <span
-                      role="button"
+                    <button
+                      type="button"
                       tabIndex={-1}
-                      aria-label={isCollapsed ? "Expand" : "Collapse"}
+                      aria-label={isCollapsed ? `Expand ${span.name}` : `Collapse ${span.name}`}
                       onClick={(event) => {
                         event.stopPropagation();
                         toggle(span.span_id);
@@ -107,9 +183,9 @@ export function Waterfall({
                       className="grid h-4 w-4 shrink-0 place-items-center rounded text-[9px] text-ink-muted hover:bg-surface-2"
                     >
                       {isCollapsed ? "▶" : "▼"}
-                    </span>
+                    </button>
                   ) : (
-                    <span className="w-4 shrink-0" />
+                    <span className="w-4 shrink-0" aria-hidden />
                   )}
                   <span
                     aria-hidden
@@ -127,14 +203,11 @@ export function Waterfall({
                       ●
                     </span>
                   )}
-                </span>
+                </div>
 
                 {/* timing cell, drawn over a faint dotted track */}
-                <span className="relative block h-full">
-                  <span
-                    aria-hidden
-                    className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2 border-t border-dotted border-baseline"
-                  />
+                <div className="relative block h-full" aria-hidden>
+                  <span className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2 border-t border-dotted border-baseline" />
                   <span
                     className={`absolute top-1/2 -translate-y-1/2 rounded-full ${running ? "live-dot" : ""}`}
                     style={{
@@ -154,8 +227,8 @@ export function Waterfall({
                   >
                     {running ? "running" : formatDuration(span.duration_ms)}
                   </span>
-                </span>
-              </button>
+                </div>
+              </div>
             );
           })}
         </div>
