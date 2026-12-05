@@ -3,16 +3,17 @@ from datetime import timedelta
 from secrets import token_urlsafe
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.access import lock_account
 from app.api.deps import SESSION_COOKIE, SESSION_SECONDS, enforce_auth_rate_limit, get_current_user
 from app.api.live import invalidate_session, invalidate_user_sessions
 from app.config import get_settings
 from app.core.security import hash_api_key, hash_password, verify_password
 from app.db import get_db
-from app.models import BrowserSession, Organization, OrganizationMember, User, utcnow
+from app.models import BrowserSession, Organization, OrganizationMember, Project, User, utcnow
 from app.schemas.auth import DeleteAccountRequest, LoginRequest, RegisterRequest, UserOut
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -157,23 +158,60 @@ async def delete_account(
 ) -> None:
     if not await asyncio.to_thread(verify_password, payload.password, user.password_hash):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Incorrect password")
-    # Clean up organizations where this user is the sole member.
-    sole_org_ids = (
-        await db.execute(
-            select(OrganizationMember.organization_id)
-            .where(
-                OrganizationMember.organization_id.in_(
-                    select(OrganizationMember.organization_id).where(
-                        OrganizationMember.user_id == user.id
-                    )
-                )
-            )
-            .group_by(OrganizationMember.organization_id)
-            .having(func.count(OrganizationMember.id) == 1)
+    await lock_account(db, user)
+    # Lock workspaces in a consistent order with membership changes and project creation.
+    user_id = user.id
+    is_member = (
+        select(OrganizationMember.id)
+        .where(
+            OrganizationMember.organization_id == Organization.id,
+            OrganizationMember.user_id == user_id,
         )
-    ).scalars().all()
-    if sole_org_ids:
-        await db.execute(delete(Organization).where(Organization.id.in_(sole_org_ids)))
+        .exists()
+    )
+    owns_projects = (
+        select(Project.id)
+        .where(Project.organization_id == Organization.id, Project.owner_id == user_id)
+        .exists()
+    )
+    workspaces = (
+        await db.execute(
+            select(Organization.id, Organization.name, owns_projects)
+            .where(is_member | owns_projects)
+            .order_by(Organization.id)
+            .with_for_update()
+        )
+    ).all()
+    for workspace_id, workspace_name, has_projects in workspaces:
+        members = (
+            await db.execute(
+                select(OrganizationMember.user_id, OrganizationMember.role)
+                .where(OrganizationMember.organization_id == workspace_id)
+                .order_by(OrganizationMember.created_at, OrganizationMember.user_id)
+            )
+        ).all()
+        remaining_members = [
+            (member_id, role) for member_id, role in members if member_id != user_id
+        ]
+        if not remaining_members:
+            await db.execute(delete(Organization).where(Organization.id == workspace_id))
+            continue
+        if (user_id, "owner") not in members and not has_projects:
+            continue
+        successor = next(
+            (member_id for member_id, member_role in remaining_members if member_role == "owner"),
+            None,
+        )
+        if successor is None:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"Assign another owner in Team for {workspace_name} before deleting your account.",
+            )
+        await db.execute(
+            update(Project)
+            .where(Project.organization_id == workspace_id, Project.owner_id == user_id)
+            .values(owner_id=successor)
+        )
     await db.execute(delete(User).where(User.id == user.id))
     await db.commit()
     invalidate_user_sessions(user.id)

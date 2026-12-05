@@ -11,6 +11,7 @@ import argparse
 import os
 import sys
 import urllib.request
+import uuid
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -185,8 +186,38 @@ def run(screenshot_dir: Path | None = None) -> None:
         page.goto(team_url, wait_until="domcontentloaded")
         page.wait_for_selector("text=Members", timeout=15_000)
         page.wait_for_selector("text=Audit log", timeout=15_000)
-        page.get_by_placeholder("teammate@company.com").fill("new-member@example.com")
-        page.get_by_role("button", name="Create invite link").click()
+        for existing_account in (True, False):
+            email = f"audit-invite-{uuid.uuid4().hex[:8]}@example.com"
+            password = "a-local-e2e-password"
+            page.get_by_placeholder("teammate@company.com").fill(email)
+            page.get_by_role("button", name="Create invite link").click()
+            link = page.locator("code").filter(has_text=f"{WEB_URL}/team?accept=")
+            page.get_by_text(email, exact=True).first.wait_for(timeout=15_000)
+            invite_url = link.inner_text()
+
+            recipient = browser.new_context()
+            if existing_account:
+                registration = recipient.request.post(
+                    f"{WEB_URL}/api/auth/register",
+                    headers={"Origin": WEB_URL},
+                    data={"email": email, "name": "E2E Invitee", "password": password},
+                )
+                assert registration.status == 201
+                recipient.clear_cookies()
+            invite_page = recipient.new_page()
+            invite_page.goto(invite_url, wait_until="domcontentloaded")
+            if not existing_account:
+                invite_page.get_by_role("button", name="No account yet? Create one").click()
+                invite_page.get_by_label("Name", exact=True).fill("E2E Invitee")
+            invite_page.get_by_label("Email", exact=True).fill(email)
+            invite_page.get_by_label("Password", exact=True).fill(password)
+            login_action = "Sign in" if existing_account else "Create account"
+            invite_page.get_by_role("button", name=login_action, exact=True).click()
+            invite_page.wait_for_url(invite_url)
+            invite_page.get_by_role("button", name="Accept invite").click()
+            invite_page.get_by_text("Joined ", exact=False).wait_for(timeout=15_000)
+            recipient.close()
+
         page.wait_for_selector("table tbody td:has-text('org.invite_created')", timeout=15_000)
         _assert_no_overflow(page, "team-desktop")
         if screenshot_dir is not None:
@@ -208,6 +239,11 @@ def run(screenshot_dir: Path | None = None) -> None:
             _assert_no_overflow(page, label)
             if screenshot_dir is not None:
                 page.screenshot(path=str(screenshot_dir / f"{label}.png"))
+
+        page.set_viewport_size({"width": 320, "height": 720})
+        page.goto(overview_url, wait_until="domcontentloaded")
+        page.get_by_role("heading", name="Quality", exact=True).wait_for(timeout=15_000)
+        _assert_no_overflow(page, "overview-320px")
 
         browser.close()
 

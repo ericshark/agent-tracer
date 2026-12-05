@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.access import ROLE_RANK, require_org_access
+from app.api.access import ROLE_RANK, lock_account, require_org_access
 from app.api.deps import get_current_user
 from app.core.audit import record_audit
 from app.core.security import hash_api_key
@@ -86,6 +86,7 @@ async def create_org(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> OrganizationOut:
+    await lock_account(db, user)
     slug = payload.slug or _slugify(payload.name)
     org = Organization(name=payload.name.strip(), slug=slug)
     db.add(org)
@@ -144,7 +145,7 @@ async def update_member_role(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> OrgMemberOut:
-    org, actor_membership = await require_org_access(db, user, org_id, min_role="admin")
+    org, actor_membership = await require_org_access(db, user, org_id, min_role="admin", lock=True)
     row = (
         await db.execute(
             select(OrganizationMember, User)
@@ -207,7 +208,7 @@ async def remove_member(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> None:
-    org, actor_membership = await require_org_access(db, user, org_id, min_role="admin")
+    org, actor_membership = await require_org_access(db, user, org_id, min_role="admin", lock=True)
     row = (
         await db.execute(
             select(OrganizationMember, User)
@@ -283,7 +284,7 @@ async def create_invite(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> OrgInviteCreatedOut:
-    org, actor_membership = await require_org_access(db, user, org_id, min_role="admin")
+    org, actor_membership = await require_org_access(db, user, org_id, min_role="admin", lock=True)
     if ROLE_RANK[payload.role] > ROLE_RANK[actor_membership.role]:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
@@ -324,7 +325,7 @@ async def revoke_invite(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> None:
-    org, _ = await require_org_access(db, user, org_id, min_role="admin")
+    org, _ = await require_org_access(db, user, org_id, min_role="admin", lock=True)
     invite = await db.get(OrganizationInvite, invite_id)
     if invite is None or invite.organization_id != org.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Invite not found")
@@ -338,13 +339,21 @@ async def accept_invite(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> OrganizationOut:
-    invite = (
-        await db.execute(
-            select(OrganizationInvite).where(
-                OrganizationInvite.token_hash == hash_api_key(payload.token)
-            )
+    await lock_account(db, user)
+    token_hash = hash_api_key(payload.token)
+    org_id = await db.scalar(
+        select(OrganizationInvite.organization_id).where(
+            OrganizationInvite.token_hash == token_hash
         )
-    ).scalar_one_or_none()
+    )
+    if org_id is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Invite not found or already used")
+    org = await db.get(Organization, org_id, with_for_update=True)
+    if org is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Organization not found")
+    invite = await db.scalar(
+        select(OrganizationInvite).where(OrganizationInvite.token_hash == token_hash)
+    )
     if invite is None or invite.accepted_at is not None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Invite not found or already used")
     expires = as_utc(invite.expires_at)
@@ -355,9 +364,6 @@ async def accept_invite(
             status.HTTP_403_FORBIDDEN,
             "This invite was issued for a different email address",
         )
-    org = await db.get(Organization, invite.organization_id)
-    if org is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Organization not found")
 
     existing = (
         await db.execute(

@@ -47,6 +47,15 @@ def can_access(user: User, min_role: str = "viewer") -> ColumnElement[bool]:
     )
 
 
+async def lock_account(db: AsyncSession, user: User) -> None:
+    """Serialize account deletion with joining or creating a workspace."""
+    user_id = await db.scalar(
+        select(User.id).where(User.id == user.id).with_for_update(key_share=True)
+    )
+    if user_id is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Account no longer exists")
+
+
 async def get_org_membership(
     db: AsyncSession, user: User, organization_id: uuid.UUID
 ) -> OrganizationMember | None:
@@ -65,8 +74,10 @@ async def require_org_access(
     user: User,
     organization_id: uuid.UUID,
     min_role: str = "viewer",
+    *,
+    lock: bool = False,
 ) -> tuple[Organization, OrganizationMember]:
-    org = await db.get(Organization, organization_id)
+    org = await db.get(Organization, organization_id, with_for_update=lock)
     if org is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Organization not found")
     membership = await get_org_membership(db, user, organization_id)

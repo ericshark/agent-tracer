@@ -52,32 +52,44 @@ export function LoginPage() {
               : "Start tracing your agents in minutes."}
           </p>
           {mode === "register" && (
-            <TextInput
-              placeholder="Your name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              required
-              autoComplete="name"
-            />
+            <label className="flex flex-col gap-1.5 text-xs text-ink-secondary">
+              Name
+              <TextInput
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                required
+                autoComplete="name"
+              />
+            </label>
           )}
-          <TextInput
-            type="email"
-            placeholder="you@company.com"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            required
-            autoComplete="email"
-          />
-          <TextInput
-            type="password"
-            placeholder={mode === "register" ? "Password (min 8 characters)" : "Password"}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            required
-            minLength={mode === "register" ? 8 : undefined}
-            autoComplete={mode === "login" ? "current-password" : "new-password"}
-          />
-          {error && <p className="text-xs text-critical">{error}</p>}
+          <label className="flex flex-col gap-1.5 text-xs text-ink-secondary">
+            Email
+            <TextInput
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+              autoComplete="email"
+            />
+          </label>
+          <label className="flex flex-col gap-1.5 text-xs text-ink-secondary">
+            Password
+            <TextInput
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+              minLength={mode === "register" ? 8 : undefined}
+              autoComplete={mode === "login" ? "current-password" : "new-password"}
+              aria-describedby={mode === "register" ? "password-requirements" : undefined}
+            />
+          </label>
+          {mode === "register" && (
+            <p id="password-requirements" className="-mt-1 text-xs text-ink-muted">
+              At least 8 characters.
+            </p>
+          )}
+          {error && <p role="alert" className="text-xs text-critical">{error}</p>}
           <PrimaryButton type="submit" disabled={busy}>
             {busy ? "…" : mode === "login" ? "Sign in" : "Create account"}
           </PrimaryButton>

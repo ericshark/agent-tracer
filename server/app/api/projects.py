@@ -5,7 +5,12 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.access import get_org_membership, require_org_access, require_project_role
+from app.api.access import (
+    get_org_membership,
+    lock_account,
+    require_org_access,
+    require_project_role,
+)
 from app.api.auth import ensure_personal_org
 from app.api.deps import get_current_user
 from app.core.audit import record_audit
@@ -75,15 +80,16 @@ async def create_project(
 ) -> ProjectOut:
     if payload.organization_id is not None:
         org, membership = await require_org_access(
-            db, user, payload.organization_id, min_role="admin"
+            db, user, payload.organization_id, min_role="admin", lock=True
         )
         org_id = org.id
         role = membership.role
     else:
+        await lock_account(db, user)
         org = await ensure_personal_org(db, user)
         org_id = org.id
-        membership = await get_org_membership(db, user, org_id)
-        role = membership.role if membership else "owner"
+        _, membership = await require_org_access(db, user, org_id, min_role="admin", lock=True)
+        role = membership.role
 
     project = Project(
         owner_id=user.id,

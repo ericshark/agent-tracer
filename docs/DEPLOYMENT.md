@@ -35,6 +35,19 @@ before releasing code that needs them: the evals release added
 `0125979a5867`, `d643b3c0f62e`, `35d122a88892` and `87e42d38c899`, applied to
 production on November 17, 2026 before the code deployed.
 
+The alert worker starts evaluating rules when the API process starts and checks
+again every minute while it runs. Render Free spins down after 15 minutes
+without inbound traffic. Alert evaluation stops while the service sleeps and
+uses each rule's current lookback window after wake-up. Use a continuously
+running worker before depending on time-sensitive delivery.
+[Render idle behavior](https://render.com/docs/free#spinning-down-on-idle)
+
+Supabase Free requires a separate export for backup and recovery. Follow the
+[Supabase backup guide](https://supabase.com/docs/guides/platform/backups) to
+export the app schema and data to an approved storage location. Rehearse the
+restore on an isolated PostgreSQL instance. Verify the Alembic revision, trace
+and span counts, and span search before treating the backup as usable.
+
 ## Browser session and privacy rollout
 
 Coordinate the Vercel and Render release. Review and apply Alembic revision
@@ -53,8 +66,9 @@ activation set it to the actual UTC activation time in RFC 3339. The daily
 cleanup starts once 30 days have passed, then removes traces older than 30 days,
 along with their spans, shares, and trace-linked results. Dataset copies retain
 their own lifecycle. Password-confirmed account deletion removes owned
-projects, datasets and related credentials. Existing backups remain subject to
-the provider's backup retention.
+workspaces where the account is the only member. In a shared workspace, assign
+another owner in Team before deleting the last owner's account. Projects tied to
+the departing account transfer to a remaining owner.
 
 The Render service must install `requirements.lock` with hash verification before
 installing the app with `--no-deps`. Match the reviewed Render Blueprint build and

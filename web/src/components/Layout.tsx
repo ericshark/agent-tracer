@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import { formatCost, formatDuration, formatTokens } from "../lib/format";
 import type { StatsBucket } from "../lib/types";
 import { useAuth } from "../state/auth";
@@ -645,14 +645,14 @@ function UserCard({ narrow }: { narrow: boolean }) {
             setAccountError("");
           }
         }}>
-          <p className="text-sm">This permanently deletes your account and projects.</p>
+          <p className="text-sm">This permanently deletes your account and projects in workspaces where you are the only member.</p>
           <form className="mt-4 flex flex-col gap-3" onSubmit={(event) => {
             event.preventDefault();
             if (deleting || !password) return;
             setDeleting(true);
             setAccountError("");
-            void deleteAccount(password).then(() => navigate("/login")).catch(() =>
-              setAccountError("Could not delete your account. Check your password and retry."),
+            void deleteAccount(password).then(() => navigate("/login")).catch((error) =>
+              setAccountError(error instanceof ApiError ? error.message : "Could not delete your account. Please try again."),
             ).finally(() => setDeleting(false));
           }}>
             <TextInput aria-label="Confirm password" type="password" autoComplete="current-password"

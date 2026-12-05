@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   BrowserRouter,
+  createPath,
   Navigate,
   Route,
   Routes,
@@ -74,7 +75,7 @@ function RequireAuth({ children }: { children: ReactNode }) {
     );
   }
   if (!user) {
-    return <Navigate to="/login" state={{ from: location.pathname }} replace />;
+    return <Navigate to="/login" state={{ from: createPath(location) }} replace />;
   }
   return <>{children}</>;
 }

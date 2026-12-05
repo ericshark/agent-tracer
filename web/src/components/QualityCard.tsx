@@ -6,7 +6,7 @@ import { scoreTone } from "./Scores";
 function Sparkline({ series }: { series: ScoreSummary["series"] }) {
   const points = series.map((p, i) => ({ i, mean: p.mean }));
   const values = points.flatMap((p) => (p.mean === null ? [] : [p.mean]));
-  if (values.length < 2) return <span className="block h-6 w-24" aria-hidden />;
+  if (values.length < 2) return <span className="block h-6 w-12 min-[400px]:w-24" aria-hidden />;
   const min = Math.min(...values);
   const max = Math.max(...values);
   const span = max - min || 1;
@@ -26,7 +26,7 @@ function Sparkline({ series }: { series: ScoreSummary["series"] }) {
     pen = true;
   }
   return (
-    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden>
+    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} className="w-12 min-[400px]:w-24" aria-hidden>
       <path d={path} fill="none" stroke="var(--accent)" strokeWidth="1.5" strokeLinecap="round" />
     </svg>
   );
@@ -47,7 +47,7 @@ export function QualityCard({ summaries }: { summaries: ScoreSummary[] }) {
         <h3 className="mono text-[13px] text-ink-secondary">Quality</h3>
         <p className="text-[11px] text-ink-muted">mean score, last 7 days</p>
       </div>
-      <ul className="grid gap-x-8 sm:grid-cols-2 xl:grid-cols-3">
+      <ul className="grid grid-cols-1 gap-x-8 sm:grid-cols-2 xl:grid-cols-3">
         {summaries.map((s) => {
           const headline = s.data_type === "categorical" ? topLabel(s.distribution) : s.mean;
           return (
@@ -63,10 +63,10 @@ export function QualityCard({ summaries }: { summaries: ScoreSummary[] }) {
                   {formatCount(s.count)} score{s.count === 1 ? "" : "s"}
                 </p>
               </div>
-              <div className="flex shrink-0 items-center gap-3">
+              <div className="flex max-w-[60%] shrink-0 items-center gap-2 sm:gap-3">
                 {s.data_type !== "categorical" && <Sparkline series={s.series} />}
                 <span
-                  className={`mono w-16 text-right text-sm tabular-nums ${scoreTone(headline)}`}
+                  className={`mono w-16 min-w-0 wrap-anywhere text-right text-sm tabular-nums ${scoreTone(headline)}`}
                 >
                   {formatScore(headline)}
                 </span>

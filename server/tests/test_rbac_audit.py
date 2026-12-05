@@ -2,6 +2,8 @@ import socket
 import uuid
 
 import pytest
+from app.models import Project
+from sqlalchemy import select
 
 from tests.conftest import make_span, session_headers
 
@@ -355,3 +357,76 @@ async def test_orgs_rbac_matrix_cross_org_isolation_and_audit_log(client, monkey
     )
     assert filtered.status_code == 200
     assert filtered.json()["total"] == 1
+
+
+@pytest.mark.parametrize("remove_departing_member", [False, True])
+async def test_delete_account_preserves_shared_workspace(client, engine, remove_departing_member):
+    owner_headers, owner = await _register(client, "departing@team.dev", "Departing owner")
+    next_headers, next_owner = await _register(client, "successor@team.dev", "New owner")
+    org = await client.post("/api/orgs", json={"name": "Shared Team"}, headers=owner_headers)
+    assert org.status_code == 201, org.text
+    org_url = f"/api/orgs/{org.json()['id']}"
+    invite = await client.post(
+        f"{org_url}/invites",
+        json={"email": next_owner["email"], "role": "viewer"},
+        headers=owner_headers,
+    )
+    assert invite.status_code == 201, invite.text
+    accepted = await client.post(
+        "/api/invites/accept", json={"token": invite.json()["token"]}, headers=next_headers
+    )
+    assert accepted.status_code == 200, accepted.text
+
+    project = await client.post(
+        "/api/projects",
+        json={"name": "Shared Agent", "organization_id": org.json()["id"]},
+        headers=owner_headers,
+    )
+    assert project.status_code == 201, project.text
+    project_url = f"/api/projects/{project.json()['id']}"
+    key_response = await client.post(
+        f"{project_url}/api-keys", json={"name": "Existing key"}, headers=owner_headers
+    )
+    assert key_response.status_code == 201, key_response.text
+    ingest_headers = {"Authorization": f"Bearer {key_response.json()['key']}"}
+    recorded = await client.post(
+        "/v1/ingest", json={"spans": [make_span()]}, headers=ingest_headers
+    )
+    assert recorded.status_code == 200, recorded.text
+
+    blocked = await client.request(
+        "DELETE", "/api/auth/me", json={"password": "sup3r-secret-pw"}, headers=owner_headers
+    )
+    assert blocked.status_code == 409
+    assert "Shared Team" in blocked.json()["detail"]
+    assert (await client.get("/api/auth/me", headers=owner_headers)).status_code == 200
+    assert (await client.get(project_url, headers=next_headers)).status_code == 200
+
+    promoted = await client.patch(
+        f"{org_url}/members/{next_owner['id']}", json={"role": "owner"}, headers=owner_headers
+    )
+    assert promoted.status_code == 200, promoted.text
+    if remove_departing_member:
+        removed = await client.delete(f"{org_url}/members/{owner['id']}", headers=next_headers)
+        assert removed.status_code == 204, removed.text
+
+    deleted = await client.request(
+        "DELETE", "/api/auth/me", json={"password": "sup3r-secret-pw"}, headers=owner_headers
+    )
+    assert deleted.status_code == 204, deleted.text
+    assert (await client.get("/api/auth/me", headers=owner_headers)).status_code == 401
+    preserved = await client.get(project_url, headers=next_headers)
+    assert preserved.status_code == 200, preserved.text
+    assert preserved.json()["my_role"] == "owner"
+    async with engine.connect() as conn:
+        owner_id = await conn.scalar(
+            select(Project.owner_id).where(Project.id == uuid.UUID(project.json()["id"]))
+        )
+    assert str(owner_id) == next_owner["id"]
+    traces = await client.get(f"{project_url}/traces", headers=next_headers)
+    assert traces.status_code == 200, traces.text
+    assert len(traces.json()["items"]) == 1
+    still_ingests = await client.post(
+        "/v1/ingest", json={"spans": [make_span()]}, headers=ingest_headers
+    )
+    assert still_ingests.status_code == 200, still_ingests.text
