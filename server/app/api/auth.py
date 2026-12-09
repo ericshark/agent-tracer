@@ -1,8 +1,11 @@
 import asyncio
+import logging
+import secrets
 from datetime import timedelta
 from secrets import token_urlsafe
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import RedirectResponse
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,11 +14,29 @@ from app.api.access import lock_account
 from app.api.deps import SESSION_COOKIE, SESSION_SECONDS, enforce_auth_rate_limit, get_current_user
 from app.api.live import invalidate_session, invalidate_user_sessions
 from app.config import get_settings
+from app.core.google_oauth import (
+    OAUTH_STATE_COOKIE,
+    OAUTH_STATE_COOKIE_PATH,
+    OAUTH_STATE_TTL_SECONDS,
+    GoogleIdentity,
+    GoogleOAuthError,
+    create_oauth_flow,
+    exchange_code_for_id_token,
+    open_oauth_state,
+    verify_google_id_token,
+)
 from app.core.security import hash_api_key, hash_password, verify_password
 from app.db import get_db
 from app.models import BrowserSession, Organization, OrganizationMember, Project, User, utcnow
-from app.schemas.auth import DeleteAccountRequest, LoginRequest, RegisterRequest, UserOut
+from app.schemas.auth import (
+    AuthProvidersOut,
+    DeleteAccountRequest,
+    LoginRequest,
+    RegisterRequest,
+    UserOut,
+)
 
+logger = logging.getLogger("agent_tracer")
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
@@ -43,6 +64,161 @@ async def ensure_personal_org(db: AsyncSession, user: User) -> Organization:
     db.add(OrganizationMember(organization_id=org.id, user_id=user.id, role="owner"))
     await db.flush()
     return org
+
+
+@router.get("/providers", response_model=AuthProvidersOut)
+async def auth_providers() -> AuthProvidersOut:
+    return AuthProvidersOut(google=get_settings().google_oauth_enabled)
+
+
+def _clear_oauth_state_cookie(response: Response) -> None:
+    response.delete_cookie(
+        OAUTH_STATE_COOKIE,
+        path=OAUTH_STATE_COOKIE_PATH,
+        httponly=True,
+        samesite="lax",
+        secure=get_settings().environment == "production",
+    )
+
+
+def _oauth_error_redirect(error_code: str) -> RedirectResponse:
+    response = RedirectResponse(f"/login?error={error_code}", status_code=status.HTTP_302_FOUND)
+    _clear_oauth_state_cookie(response)
+    return response
+
+
+async def _resolve_google_user(db: AsyncSession, identity: GoogleIdentity) -> User:
+    existing_by_sub = (
+        await db.execute(select(User).where(User.google_sub == identity.sub))
+    ).scalar_one_or_none()
+    if existing_by_sub is not None:
+        return existing_by_sub
+
+    existing_by_email = (
+        await db.execute(select(User).where(User.email == identity.email))
+    ).scalar_one_or_none()
+    if existing_by_email is not None:
+        if existing_by_email.google_sub is None:
+            existing_by_email.google_sub = identity.sub
+            await db.flush()
+            return existing_by_email
+        if existing_by_email.google_sub == identity.sub:
+            return existing_by_email
+        raise GoogleOAuthError(
+            "google_account_conflict",
+            "Account email is already linked to a different Google account",
+        )
+
+    user = User(
+        email=identity.email,
+        name=identity.name,
+        password_hash=None,
+        google_sub=identity.sub,
+    )
+    db.add(user)
+    try:
+        await db.flush()
+    except IntegrityError:
+        await db.rollback()
+        retried = (
+            await db.execute(select(User).where(User.google_sub == identity.sub))
+        ).scalar_one_or_none()
+        if retried is not None:
+            return retried
+        retried_email = (
+            await db.execute(select(User).where(User.email == identity.email))
+        ).scalar_one_or_none()
+        if retried_email is not None and retried_email.google_sub in (None, identity.sub):
+            retried_email.google_sub = identity.sub
+            await db.flush()
+            return retried_email
+        raise GoogleOAuthError(
+            "google_account_conflict", "Concurrent Google sign-in conflict"
+        ) from None
+
+    await ensure_personal_org(db, user)
+    return user
+
+
+@router.get(
+    "/google/start",
+    dependencies=[Depends(enforce_auth_rate_limit)],
+)
+async def google_start(
+    request: Request,
+    next: str | None = Query(default=None),
+) -> RedirectResponse:
+    try:
+        authorize_url, sealed_cookie = create_oauth_flow(request, next)
+    except GoogleOAuthError as exc:
+        logger.warning("Google OAuth start failed (%s): %s", exc.code, exc.message)
+        return _oauth_error_redirect(exc.code)
+
+    response = RedirectResponse(authorize_url, status_code=status.HTTP_302_FOUND)
+    response.set_cookie(
+        OAUTH_STATE_COOKIE,
+        sealed_cookie,
+        max_age=OAUTH_STATE_TTL_SECONDS,
+        path=OAUTH_STATE_COOKIE_PATH,
+        httponly=True,
+        secure=get_settings().environment == "production",
+        samesite="lax",
+    )
+    return response
+
+
+@router.get(
+    "/google/callback",
+    dependencies=[Depends(enforce_auth_rate_limit)],
+)
+async def google_callback(
+    request: Request,
+    code: str | None = Query(default=None),
+    state: str | None = Query(default=None),
+    error: str | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> RedirectResponse:
+    if error:
+        logger.info("Google OAuth returned error parameter: %s", error)
+        return _oauth_error_redirect(
+            "google_cancelled" if error == "access_denied" else "google_failed"
+        )
+
+    settings = get_settings()
+    if not settings.google_oauth_enabled:
+        return _oauth_error_redirect("google_unavailable")
+
+    if not code or not state:
+        return _oauth_error_redirect("google_state_invalid")
+
+    try:
+        oauth_state = open_oauth_state(request.cookies.get(OAUTH_STATE_COOKIE))
+        if not secrets.compare_digest(oauth_state.state, state):
+            raise GoogleOAuthError("google_state_invalid", "OAuth state mismatch")
+
+        client_id = (settings.google_oauth_client_id or "").strip()
+        client_secret = (settings.google_oauth_client_secret or "").strip()
+        id_token = await exchange_code_for_id_token(
+            code=code,
+            code_verifier=oauth_state.code_verifier,
+            redirect_uri=oauth_state.redirect_uri,
+            client_id=client_id,
+            client_secret=client_secret,
+        )
+        identity = await verify_google_id_token(
+            id_token,
+            client_id=client_id,
+            expected_nonce=oauth_state.nonce,
+        )
+        user = await _resolve_google_user(db, identity)
+    except GoogleOAuthError as exc:
+        logger.warning("Google OAuth callback failed (%s): %s", exc.code, exc.message)
+        return _oauth_error_redirect(exc.code)
+
+    response = RedirectResponse(oauth_state.next_path, status_code=status.HTTP_302_FOUND)
+    _clear_oauth_state_cookie(response)
+    await start_session(request, response, db, user)
+    return response
 
 
 @router.post(
@@ -89,8 +265,8 @@ async def login(
 ) -> UserOut:
     result = await db.execute(select(User).where(User.email == payload.email.lower()))
     user = result.scalar_one_or_none()
-    # Verify against a constant dummy hash on unknown emails to keep timing uniform.
-    if user is None:
+    # Verify against a dummy hash on unknown or passwordless accounts to keep timing uniform.
+    if user is None or user.password_hash is None:
         await asyncio.to_thread(verify_password, payload.password, _DUMMY_HASH)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid email or password")
     if not await asyncio.to_thread(verify_password, payload.password, user.password_hash):
@@ -156,8 +332,17 @@ async def delete_account(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> None:
-    if not await asyncio.to_thread(verify_password, payload.password, user.password_hash):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Incorrect password")
+    if user.password_hash is not None:
+        if not payload.password or not await asyncio.to_thread(
+            verify_password, payload.password, user.password_hash
+        ):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Incorrect password")
+    else:
+        if not payload.confirm_email or payload.confirm_email.lower() != user.email.lower():
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Enter your account email address to confirm deletion",
+            )
     await lock_account(db, user)
     # Lock workspaces in a consistent order with membership changes and project creation.
     user_id = user.id

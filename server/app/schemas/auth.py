@@ -22,7 +22,14 @@ class UserOut(BaseModel):
     email: str
     name: str
     created_at: datetime
+    has_password: bool = True
+    google_connected: bool = False
+
+
+class AuthProvidersOut(BaseModel):
+    google: bool
 
 
 class DeleteAccountRequest(BaseModel):
-    password: str = Field(min_length=1, max_length=256)
+    password: str | None = Field(default=None, min_length=1, max_length=256)
+    confirm_email: EmailStr | None = None

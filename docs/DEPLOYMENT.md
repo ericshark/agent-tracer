@@ -119,3 +119,22 @@ Post-migration verification checklist:
 - After deploying Render + Vercel, verify `/readyz`, Sessions/Users, Playground,
   Global Span Search, Saved Views, Online Eval rules, Alert rules (HTTPS-only,
   SSRF-validated), and Team/Audit Log.
+
+## Sign in with Google rollout
+
+Review and apply Alembic revision `a1b2c3d4e504` (`google_oauth_users`) to
+production Supabase **before** deploying the updated API to Render:
+
+- Makes `users.password_hash` nullable for Google-only accounts.
+- Adds unique indexed `users.google_sub` to bind verified Google identities.
+
+Configure these environment variables on Render (`agent-tracer-api`) using the
+Web OAuth client from Google Cloud project `agent-tracer-482913`:
+
+- `GOOGLE_OAUTH_CLIENT_ID`: OAuth 2.0 Web Client ID
+- `GOOGLE_OAUTH_CLIENT_SECRET`: OAuth 2.0 Web Client Secret
+- `GOOGLE_OAUTH_REDIRECT_URI`: `https://agent-tracer.ericzwierzynski.dev/api/auth/google/callback`
+
+When `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` are unset,
+`GET /api/auth/providers` returns `{"google": false}` and the login page hides
+the Google sign-in button.

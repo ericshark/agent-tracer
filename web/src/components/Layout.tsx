@@ -575,6 +575,7 @@ function UserCard({ narrow }: { narrow: boolean }) {
   const [accountError, setAccountError] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [password, setPassword] = useState("");
+  const [confirmEmail, setConfirmEmail] = useState("");
   const [deleting, setDeleting] = useState(false);
   const navigate = useNavigate();
   const [theme, toggleTheme] = useTheme();
@@ -642,23 +643,53 @@ function UserCard({ narrow }: { narrow: boolean }) {
           if (!deleting) {
             setConfirmDelete(false);
             setPassword("");
+            setConfirmEmail("");
             setAccountError("");
           }
         }}>
           <p className="text-sm">This permanently deletes your account and projects in workspaces where you are the only member.</p>
           <form className="mt-4 flex flex-col gap-3" onSubmit={(event) => {
             event.preventDefault();
-            if (deleting || !password) return;
+            const canSubmit = user.has_password
+              ? Boolean(password)
+              : confirmEmail.trim().toLowerCase() === user.email.toLowerCase();
+            if (deleting || !canSubmit) return;
             setDeleting(true);
             setAccountError("");
-            void deleteAccount(password).then(() => navigate("/login")).catch((error) =>
+            const payload = user.has_password
+              ? { password }
+              : { confirm_email: confirmEmail.trim() };
+            void deleteAccount(payload).then(() => navigate("/login")).catch((error) =>
               setAccountError(error instanceof ApiError ? error.message : "Could not delete your account. Please try again."),
             ).finally(() => setDeleting(false));
           }}>
-            <TextInput aria-label="Confirm password" type="password" autoComplete="current-password"
-              value={password} onChange={(event) => setPassword(event.target.value)} required />
-            {accountError && <p role="alert">{accountError}</p>}
-            <PrimaryButton type="submit" disabled={deleting || !password}>
+            {user.has_password ? (
+              <TextInput aria-label="Confirm password" type="password" autoComplete="current-password"
+                value={password} onChange={(event) => setPassword(event.target.value)} required />
+            ) : (
+              <label className="flex flex-col gap-1.5 text-xs text-ink-secondary">
+                Type <span className="mono text-ink">{user.email}</span> to confirm
+                <TextInput
+                  aria-label="Confirm email"
+                  type="email"
+                  spellCheck={false}
+                  placeholder={user.email}
+                  value={confirmEmail}
+                  onChange={(event) => setConfirmEmail(event.target.value)}
+                  required
+                />
+              </label>
+            )}
+            {accountError && <p role="alert" className="text-xs text-critical">{accountError}</p>}
+            <PrimaryButton
+              type="submit"
+              disabled={
+                deleting ||
+                (user.has_password
+                  ? !password
+                  : confirmEmail.trim().toLowerCase() !== user.email.toLowerCase())
+              }
+            >
               {deleting ? "Deleting…" : "Permanently delete account"}
             </PrimaryButton>
           </form>

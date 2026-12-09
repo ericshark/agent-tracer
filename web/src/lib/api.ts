@@ -7,6 +7,7 @@ import type {
   ApiKeyCreated,
   ApiKeyScope,
   AuditLogList,
+  AuthProviders,
   CompareResult,
   Credential,
   Dataset,
@@ -90,14 +91,15 @@ async function request<T>(
 
 export const api = {
   // auth
+  authProviders: () => request<AuthProviders>("/api/auth/providers"),
   register: (payload: { email: string; name: string; password: string }) =>
     request<User>("/api/auth/register", { method: "POST", body: JSON.stringify(payload) }),
   login: (payload: { email: string; password: string }) =>
     request<User>("/api/auth/login", { method: "POST", body: JSON.stringify(payload) }),
   me: () => request<User>("/api/auth/me"),
   logout: () => request<void>("/api/auth/logout", { method: "POST" }),
-  deleteAccount: (password: string) =>
-    request<void>("/api/auth/me", { method: "DELETE", body: JSON.stringify({ password }) }),
+  deleteAccount: (payload: { password?: string; confirm_email?: string }) =>
+    request<void>("/api/auth/me", { method: "DELETE", body: JSON.stringify(payload) }),
 
   // projects
   listProjects: () => request<Project[]>("/api/projects"),

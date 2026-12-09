@@ -5,6 +5,12 @@ export interface User {
   email: string;
   name: string;
   created_at: string;
+  has_password: boolean;
+  google_connected: boolean;
+}
+
+export interface AuthProviders {
+  google: boolean;
 }
 
 export interface Project {

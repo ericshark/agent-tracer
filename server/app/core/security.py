@@ -15,6 +15,7 @@ _hasher = PasswordHasher()
 API_KEY_PREFIX = "at_"
 _HKDF_SALT = b"agent-tracer-fernet-v1"
 _HKDF_INFO = b"provider-credentials"
+_OAUTH_STATE_HKDF_INFO = b"google-oauth-state"
 
 
 def hash_password(password: str) -> str:
@@ -44,14 +45,33 @@ def generate_share_token() -> str:
     return secrets.token_urlsafe(32)
 
 
-def _hkdf_fernet(secret: str) -> Fernet:
+def _hkdf_fernet(secret: str, info: bytes = _HKDF_INFO) -> Fernet:
     key = HKDF(
         algorithm=hashes.SHA256(),
         length=32,
         salt=_HKDF_SALT,
-        info=_HKDF_INFO,
+        info=info,
     ).derive(secret.encode())
     return Fernet(base64.urlsafe_b64encode(key))
+
+
+def _oauth_state_fernet() -> MultiFernet:
+    settings = get_settings()
+    keys = [_hkdf_fernet(settings.secret_key, info=_OAUTH_STATE_HKDF_INFO)]
+    if settings.secret_key_previous:
+        keys.append(_hkdf_fernet(settings.secret_key_previous, info=_OAUTH_STATE_HKDF_INFO))
+    return MultiFernet(keys)
+
+
+def encrypt_oauth_state(value: str) -> str:
+    return _oauth_state_fernet().encrypt(value.encode()).decode()
+
+
+def decrypt_oauth_state(value: str, ttl: int) -> str | None:
+    try:
+        return _oauth_state_fernet().decrypt(value.encode(), ttl=ttl).decode()
+    except (InvalidToken, Exception):
+        return None
 
 
 def _legacy_sha256_fernet(secret: str) -> Fernet:

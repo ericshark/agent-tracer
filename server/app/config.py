@@ -28,6 +28,13 @@ class Settings(BaseSettings):
     # Comma-separated list of allowed CORS origins for the SPA dev server.
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
+    # Optional "Sign in with Google" OAuth 2.0 (OIDC) settings.
+    google_oauth_client_id: str | None = None
+    google_oauth_client_secret: str | None = None
+    # Optional explicit callback URI (e.g. https://agent-tracer.ericzwierzynski.dev/api/auth/google/callback).
+    # When unset, derived from the request origin if it appears in CORS_ORIGINS.
+    google_oauth_redirect_uri: str | None = None
+
     # Ingest guardrails
     max_ingest_body_bytes: int = 10 * 1024 * 1024  # 10 MiB
     max_spans_per_batch: int = 1000
@@ -58,6 +65,13 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def google_oauth_enabled(self) -> bool:
+        return bool(
+            (self.google_oauth_client_id or "").strip()
+            and (self.google_oauth_client_secret or "").strip()
+        )
 
 
 @lru_cache

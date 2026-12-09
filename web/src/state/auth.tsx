@@ -18,7 +18,7 @@ interface AuthState {
   signIn: (email: string, password: string) => Promise<void>;
   signUp: (email: string, name: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
-  deleteAccount: (password: string) => Promise<void>;
+  deleteAccount: (payload: { password?: string; confirm_email?: string }) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthState | null>(null);
@@ -64,11 +64,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
   }, [queryClient]);
 
-  const deleteAccount = useCallback(async (password: string) => {
-    await api.deleteAccount(password);
-    queryClient.clear();
-    setUser(null);
-  }, [queryClient]);
+  const deleteAccount = useCallback(
+    async (payload: { password?: string; confirm_email?: string }) => {
+      await api.deleteAccount(payload);
+      queryClient.clear();
+      setUser(null);
+    },
+    [queryClient],
+  );
 
   const value = useMemo(
     () => ({ user, loading, signIn, signUp, signOut, deleteAccount }),
