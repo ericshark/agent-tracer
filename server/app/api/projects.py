@@ -1,7 +1,8 @@
 import uuid
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,6 +16,7 @@ from app.api.auth import ensure_personal_org
 from app.api.deps import get_current_user
 from app.core.audit import record_audit
 from app.core.provider_urls import provider_url
+from app.core.scores import NOT_EXPERIMENT
 from app.core.security import (
     decrypt_secret,
     encrypt_secret,
@@ -29,6 +31,7 @@ from app.models import (
     OrganizationMember,
     Project,
     ProviderCredential,
+    Trace,
     User,
     utcnow,
 )
@@ -40,6 +43,7 @@ from app.schemas.projects import (
     CredentialPut,
     ModelPriceOut,
     ModelPricePut,
+    ProjectActivity,
     ProjectCreate,
     ProjectOut,
     ProjectUpdate,
@@ -70,6 +74,33 @@ async def list_projects(
         )
     ).all()
     return [_project_out(p, role) for p, role in rows]
+
+
+@router.get("/activity")
+async def project_activity(
+    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+) -> dict[uuid.UUID, ProjectActivity]:
+    """Summarize the same 24-hour window as the overview, including idle projects."""
+    cutoff = utcnow() - timedelta(hours=24)
+    rows = await db.execute(
+        select(
+            Project.id,
+            func.count(Trace.id),
+            func.sum(case((Trace.status == "error", 1), else_=0)),
+            func.max(Trace.started_at),
+        )
+        .join(OrganizationMember, OrganizationMember.organization_id == Project.organization_id)
+        .where(OrganizationMember.user_id == user.id)
+        .outerjoin(
+            Trace,
+            (Trace.project_id == Project.id) & (Trace.started_at >= cutoff) & NOT_EXPERIMENT,
+        )
+        .group_by(Project.id)
+    )
+    return {
+        project_id: ProjectActivity(trace_count=count, error_count=errors, last_trace_at=last)
+        for project_id, count, errors, last in rows
+    }
 
 
 @router.post("", response_model=ProjectOut, status_code=status.HTTP_201_CREATED)

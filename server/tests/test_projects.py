@@ -1,3 +1,8 @@
+import uuid
+from datetime import timedelta
+
+from app.models import Trace, utcnow
+
 from tests.conftest import session_headers
 
 
@@ -34,6 +39,44 @@ async def test_projects_are_owner_scoped(user_client, project):
     other_headers = session_headers(other)
     response = await client.get(f"/api/projects/{project['id']}", headers=other_headers)
     assert response.status_code == 404
+
+
+async def test_project_activity(user_client, project, engine):
+    client, headers, _ = user_client
+    url = "/api/projects/activity"
+    pid = project["id"]
+    assert (await client.get(url, headers=headers)).json()[pid] == {
+        "trace_count": 0,
+        "error_count": 0,
+        "last_trace_at": None,
+    }
+    now = utcnow()
+    async with engine.begin() as conn:
+        for hours, status, env in [
+            (2, "ok", None),
+            (1, "error", "production"),
+            (0, "error", "experiment"),
+            (25, "error", None),
+        ]:
+            await conn.execute(
+                Trace.__table__.insert().values(
+                    project_id=uuid.UUID(pid),
+                    trace_id=uuid.uuid4().hex,
+                    started_at=now - timedelta(hours=hours),
+                    status=status,
+                    environment=env,
+                )
+            )
+    activity = (await client.get(url, headers=headers)).json()[pid]
+    assert activity["trace_count"] == 2
+    assert activity["error_count"] == 1
+    assert activity["last_trace_at"].startswith((now - timedelta(hours=1)).isoformat()[:19])
+
+    other = await client.post(
+        "/api/auth/register",
+        json={"email": "other@example.com", "name": "Other", "password": "password123"},
+    )
+    assert (await client.get(url, headers=session_headers(other))).json() == {}
 
 
 async def test_api_key_lifecycle(user_client, project):

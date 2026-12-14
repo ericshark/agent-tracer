@@ -47,12 +47,20 @@ function writePref(key: string, value: string) {
   }
 }
 
+type TraceSearch = {
+  value: string;
+  onChange: (value: string) => void;
+  onSubmit: () => void;
+};
+
 export function Layout({
   title,
+  traceSearch,
   actions,
   children,
 }: {
   title: string;
+  traceSearch?: TraceSearch;
   actions?: ReactNode;
   children: ReactNode;
 }) {
@@ -83,7 +91,12 @@ export function Layout({
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <TopBar title={title} actions={actions} onOpenDrawer={() => setDrawerOpen(true)} />
+        <TopBar
+          title={title}
+          traceSearch={traceSearch}
+          actions={actions}
+          onOpenDrawer={() => setDrawerOpen(true)}
+        />
         <main className="flex-1 px-4 py-5 md:px-6">{children}</main>
       </div>
     </div>
@@ -94,25 +107,30 @@ export function Layout({
 
 function TopBar({
   title,
+  traceSearch,
   actions,
   onOpenDrawer,
 }: {
   title: string;
+  traceSearch?: TraceSearch;
   actions?: ReactNode;
   onOpenDrawer: () => void;
 }) {
   const { projectId } = useParams();
   const navigate = useNavigate();
-  const [query, setQuery] = useState("");
+  const [traceQuery, setTraceQuery] = useState("");
+  const [spanQuery, setSpanQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [searchMode, setSearchMode] = useState<"traces" | "spans">("traces");
+  const query = searchMode === "spans" ? spanQuery : traceSearch?.value ?? traceQuery;
+  const setQuery = searchMode === "spans" ? setSpanQuery : traceSearch?.onChange ?? setTraceQuery;
   const [popoverOpen, setPopoverOpen] = useState(false);
   const searchBoxRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const timer = setTimeout(() => setDebouncedQuery(query.trim()), 250);
+    const timer = setTimeout(() => setDebouncedQuery(spanQuery.trim()), 250);
     return () => clearTimeout(timer);
-  }, [query]);
+  }, [spanQuery]);
 
   useEffect(() => {
     const onPointerDown = (e: MouseEvent) => {
@@ -146,12 +164,17 @@ function TopBar({
       setPopoverOpen(q.length >= 2);
       return;
     }
+    if (traceSearch) {
+      traceSearch.onChange(q);
+      traceSearch.onSubmit();
+      return;
+    }
     navigate(q ? `/projects/${projectId}?q=${encodeURIComponent(q)}` : `/projects/${projectId}`);
   };
 
   return (
     <header className="sticky top-0 z-30 border-b border-hairline bg-page/85 backdrop-blur">
-      <div className="flex h-14 items-center gap-3 px-4 md:px-6">
+      <div className="flex min-h-14 flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5 md:px-6">
         <button
           type="button"
           onClick={onOpenDrawer}
@@ -164,114 +187,116 @@ function TopBar({
 
         <div className="ml-auto flex min-w-0 items-center gap-2">
           {actions}
-          {projectId && (
-            <div ref={searchBoxRef} className="relative hidden lg:block">
-              <form onSubmit={submit} role="search" className="flex items-center gap-1.5">
-                <div className="inline-flex rounded-lg border border-hairline bg-surface-1 p-0.5 text-[10.5px]">
-                  {(
-                    [
-                      ["traces", "Traces"],
-                      ["spans", "Spans"],
-                    ] as const
-                  ).map(([mode, label]) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      aria-pressed={searchMode === mode}
-                      onClick={() => {
-                        setSearchMode(mode);
-                        if (mode === "spans" && query.trim().length >= 2) setPopoverOpen(true);
-                        else setPopoverOpen(false);
-                      }}
-                      className={`mono rounded-md px-2 py-0.5 transition-colors ${
-                        searchMode === mode
-                          ? "bg-surface-2 text-ink"
-                          : "text-ink-muted hover:text-ink"
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                <label className="flex w-56 items-center gap-2 rounded-lg border border-hairline bg-surface-1 px-2.5 py-1.5 text-ink-muted focus-within:border-accent/60">
-                  <SearchIcon size={14} className="shrink-0" />
-                  <input
-                    type="search"
-                    value={query}
-                    onFocus={() => {
-                      if (searchMode === "spans" && debouncedQuery.length >= 2) {
-                        setPopoverOpen(true);
-                      }
-                    }}
-                    onChange={(e) => {
-                      setQuery(e.target.value);
-                      if (searchMode === "spans") setPopoverOpen(e.target.value.trim().length >= 2);
-                    }}
-                    placeholder={
-                      searchMode === "spans" ? "Search span content…" : "Search traces…"
-                    }
-                    aria-label={searchMode === "spans" ? "Search spans" : "Search traces"}
-                    className="w-full min-w-0 bg-transparent text-xs text-ink placeholder:text-ink-muted focus:outline-none"
-                  />
-                </label>
-              </form>
-
-              {searchMode === "spans" && popoverOpen && debouncedQuery.length >= 2 && (
-                <div
-                  role="region"
-                  aria-label="Span search results"
-                  className="card panel-scroll absolute right-0 z-50 mt-2 max-h-96 w-[420px] overflow-y-auto p-2 shadow-2xl"
-                >
-                  {spanResults.isLoading ? (
-                    <p className="px-2 py-3 text-xs text-ink-muted">Searching spans…</p>
-                  ) : (spanResults.data?.items.length ?? 0) === 0 ? (
-                    <p className="px-2 py-3 text-xs text-ink-muted">
-                      No matching spans for &ldquo;{debouncedQuery}&rdquo;.
-                    </p>
-                  ) : (
-                    <>
-                      <p className="mono px-2 py-1 text-[10.5px] text-ink-muted">
-                        {spanResults.data!.total} span hit
-                        {spanResults.data!.total === 1 ? "" : "s"}
-                      </p>
-                      <ul className="flex flex-col gap-1">
-                        {spanResults.data!.items.map((hit) => (
-                          <li key={hit.span_pk}>
-                            <Link
-                              to={`/projects/${projectId}/traces/${hit.trace_pk}?span=${hit.span_id}`}
-                              onClick={() => setPopoverOpen(false)}
-                              className="block rounded-lg border border-transparent px-2.5 py-2 hover:border-hairline hover:bg-surface-2"
-                            >
-                              <div className="mono flex items-center gap-2 text-xs">
-                                <span className="truncate font-medium text-ink">{hit.name}</span>
-                                <span className="rounded bg-surface-1 px-1 py-0.5 text-[10px] text-ink-muted">
-                                  {hit.kind}
-                                </span>
-                                {hit.duration_ms !== null && (
-                                  <span className="ml-auto text-[10.5px] text-ink-muted tabular-nums">
-                                    {formatDuration(hit.duration_ms)}
-                                  </span>
-                                )}
-                              </div>
-                              <p className="mono mt-0.5 truncate text-[10.5px] text-ink-muted">
-                                {hit.trace_name} · {hit.trace_id.slice(0, 8)}
-                              </p>
-                              {hit.snippet && (
-                                <p className="mt-1 line-clamp-2 text-[11px] text-ink-secondary">
-                                  {hit.snippet}
-                                </p>
-                              )}
-                            </Link>
-                          </li>
-                        ))}
-                      </ul>
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
         </div>
+        {projectId && (
+          <div ref={searchBoxRef} className="relative w-full min-w-0 lg:w-auto">
+            <form onSubmit={submit} role="search" className="flex items-center gap-1.5">
+              <div className="inline-flex rounded-lg border border-hairline bg-surface-1 p-0.5 text-[10.5px]">
+                {(
+                  [
+                    ["traces", "Traces"],
+                    ["spans", "Spans"],
+                  ] as const
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={searchMode === mode}
+                    onClick={() => {
+                      setSearchMode(mode);
+                      if (mode === "spans" && spanQuery.trim().length >= 2) setPopoverOpen(true);
+                      else setPopoverOpen(false);
+                    }}
+                    className={`mono rounded-md px-2 py-0.5 transition-colors ${
+                      searchMode === mode
+                        ? "bg-surface-2 text-ink"
+                        : "text-ink-muted hover:text-ink"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <label className="flex min-w-0 flex-1 items-center gap-2 rounded-lg lg:w-56 border border-hairline bg-surface-1 px-2.5 py-1.5 text-ink-muted focus-within:border-accent/60">
+                <SearchIcon size={14} className="shrink-0" />
+                <input
+                  type="search"
+                  value={query}
+                  onFocus={() => {
+                    if (searchMode === "spans" && debouncedQuery.length >= 2) {
+                      setPopoverOpen(true);
+                    }
+                  }}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    if (searchMode === "spans") setPopoverOpen(e.target.value.trim().length >= 2);
+                  }}
+                  placeholder={
+                    searchMode === "spans" ? "Search span content…" : "Search traces…"
+                  }
+                  aria-label={searchMode === "spans" ? "Search spans" : "Search traces"}
+                  className="w-full min-w-0 bg-transparent text-xs text-ink placeholder:text-ink-muted focus:outline-none"
+                />
+              </label>
+            </form>
+
+            {searchMode === "spans" && popoverOpen && debouncedQuery.length >= 2 && (
+              <div
+                role="region"
+                aria-label="Span search results"
+                className="card panel-scroll absolute right-0 z-50 mt-2 max-h-[min(24rem,60dvh)] w-[min(420px,100%)] lg:w-[420px] overflow-y-auto p-2 shadow-2xl"
+              >
+                {spanResults.isLoading ? (
+                  <p className="px-2 py-3 text-xs text-ink-muted">Searching spans…</p>
+                ) : spanResults.isError ? (
+                  <p role="alert" className="px-2 py-3 text-xs text-critical">Could not load spans. Try again.</p>
+                ) : (spanResults.data?.items.length ?? 0) === 0 ? (
+                  <p className="px-2 py-3 text-xs text-ink-muted">
+                    No matching spans for &ldquo;{debouncedQuery}&rdquo;.
+                  </p>
+                ) : (
+                  <>
+                    <p className="mono px-2 py-1 text-[10.5px] text-ink-muted">
+                      {spanResults.data!.total} span hit
+                      {spanResults.data!.total === 1 ? "" : "s"}
+                    </p>
+                    <ul className="flex flex-col gap-1">
+                      {spanResults.data!.items.map((hit) => (
+                        <li key={hit.span_pk}>
+                          <Link
+                            to={`/projects/${projectId}/traces/${hit.trace_pk}?span=${hit.span_id}`}
+                            onClick={() => setPopoverOpen(false)}
+                            className="block rounded-lg border border-transparent px-2.5 py-2 hover:border-hairline hover:bg-surface-2"
+                          >
+                            <div className="mono flex items-center gap-2 text-xs">
+                              <span className="truncate font-medium text-ink">{hit.name}</span>
+                              <span className="rounded bg-surface-1 px-1 py-0.5 text-[10px] text-ink-muted">
+                                {hit.kind}
+                              </span>
+                              {hit.duration_ms !== null && (
+                                <span className="ml-auto text-[10.5px] text-ink-muted tabular-nums">
+                                  {formatDuration(hit.duration_ms)}
+                                </span>
+                              )}
+                            </div>
+                            <p className="mono mt-0.5 truncate text-[10.5px] text-ink-muted">
+                              {hit.trace_name} · {hit.trace_id.slice(0, 8)}
+                            </p>
+                            {hit.snippet && (
+                              <p className="mt-1 line-clamp-2 text-[11px] text-ink-secondary">
+                                {hit.snippet}
+                              </p>
+                            )}
+                          </Link>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </header>
   );

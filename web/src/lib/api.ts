@@ -29,6 +29,7 @@ import type {
   PlaygroundModelTarget,
   PlaygroundRunResponse,
   Project,
+  ProjectActivity,
   ProjectStats,
   PublicTrace,
   Replay,
@@ -110,6 +111,7 @@ export const api = {
     request<void>("/api/auth/me", { method: "DELETE", body: JSON.stringify(payload) }),
 
   // projects
+  projectActivity: () => request<Record<string, ProjectActivity>>("/api/projects/activity"),
   listProjects: () => request<Project[]>("/api/projects"),
   createProject: (payload: { name: string; description?: string; organization_id?: string }) =>
     request<Project>("/api/projects", { method: "POST", body: JSON.stringify(payload) }),

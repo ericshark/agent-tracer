@@ -72,6 +72,7 @@ def run(screenshot_dir: Path | None = None) -> None:
 
         # 3. Projects -> Overview + Saved Views
         page.wait_for_selector("text=Travel Concierge", timeout=15_000)
+        page.get_by_text("Last run ", exact=False).first.wait_for(timeout=15_000)
         page.get_by_text("Travel Concierge").first.click()
         page.wait_for_selector("table tbody tr", timeout=15_000)
         _assert_no_overflow(page, "overview-desktop")
@@ -244,6 +245,22 @@ def run(screenshot_dir: Path | None = None) -> None:
         page.goto(overview_url, wait_until="domcontentloaded")
         page.get_by_role("heading", name="Quality", exact=True).wait_for(timeout=15_000)
         _assert_no_overflow(page, "overview-320px")
+        trace_search = page.get_by_label("Search traces", exact=True)
+        trace_search.fill("concierge")
+        page.wait_for_url("**?q=concierge")
+        page.get_by_role("button", name="Spans", exact=True).click()
+        page.get_by_label("Search spans").fill("itinerary")
+        page.wait_for_selector('[aria-label="Span search results"] a', timeout=15_000)
+        _assert_no_overflow(page, "span-search-320px")
+        page.get_by_role("button", name="Traces", exact=True).click()
+        assert trace_search.input_value() == "concierge"
+        trace_search.clear()
+        page.wait_for_url(overview_url)
+        compare = page.get_by_role("button", name="Compare", exact=True).first
+        compare.wait_for()
+        assert compare.evaluate("el => el.getBoundingClientRect().right <= innerWidth")
+        compare.click()
+        page.get_by_role("button", name="Base ✓").click()
 
         browser.close()
 

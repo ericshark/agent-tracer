@@ -33,16 +33,16 @@ export function StatTile({
   delta?: StatDelta | null;
 }) {
   return (
-    <div className="flex min-w-0 flex-col bg-surface-1 px-4 py-4 sm:px-5">
+    <div className="flex min-w-0 flex-col bg-surface-1 px-3 py-4 sm:px-5">
       <div className="flex items-center gap-2.5">
-        {icon && <IconChip>{icon}</IconChip>}
-        <p className="mono truncate text-[12px] text-ink-secondary sm:text-[13px]">{label}</p>
+        {icon && <span className="hidden sm:inline-flex"><IconChip>{icon}</IconChip></span>}
+        <p className="mono text-[12px] text-ink-secondary sm:text-[13px]">{label}</p>
       </div>
-      <p className="mono mt-3 text-[22px] leading-none font-medium tracking-tight text-ink tabular-nums sm:text-[28px]">
+      <p className="mono mt-3 text-[20px] wrap-anywhere leading-none font-medium tracking-tight text-ink tabular-nums sm:text-[28px]">
         {value}
       </p>
       <div className="mt-3 flex flex-wrap items-end justify-between gap-x-2 gap-y-1 text-xs">
-        <span className="truncate text-ink-muted">{sub}</span>
+        <span className="text-ink-muted">{sub}</span>
         {delta && (
           <span
             className={`mono inline-flex shrink-0 items-center gap-0.5 tabular-nums ${

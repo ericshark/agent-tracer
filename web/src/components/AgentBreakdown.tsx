@@ -72,6 +72,7 @@ export function AgentBreakdown({
                 <DotMeter
                   value={agent.successRate}
                   color={successColor(agent.successRate)}
+                  className="hidden sm:block"
                   columns={22}
                   rows={3}
                   label={`${formatPercent(agent.successRate)} success`}

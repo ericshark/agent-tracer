@@ -122,18 +122,18 @@ export function TracesChart({
   const hovered = hover !== null ? buckets[hover] : null;
 
   const header = (
-    <div className="mb-3 flex items-start justify-between gap-3">
+    <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
       <div>
         <h3 className="mono text-[13px] text-ink-secondary">{title}</h3>
         <p className="mono mt-2 text-[28px] leading-none font-medium tracking-tight text-ink tabular-nums">
           {total.toLocaleString()}
         </p>
-        <div className="mt-2 flex items-center gap-3 text-[11px] text-ink-muted">
-          <span className="inline-flex items-center gap-1.5">
+        <div className="mt-2 flex flex-wrap items-center gap-3 text-[11px] text-ink-muted">
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
             <span aria-hidden className="h-2 w-2 rounded-[2px] bg-accent" />
             Completed
           </span>
-          <span className="inline-flex items-center gap-1.5">
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
             <span aria-hidden className="h-2 w-2 rounded-[2px] bg-critical" />✕ Errors ·{" "}
             {formatCount(errors)}
           </span>
@@ -154,7 +154,7 @@ export function TracesChart({
 
   if (tableView) {
     return (
-      <div className="card h-full p-5">
+      <div className="card h-full min-w-0 p-4 sm:p-5">
         {header}
         <div className="panel-scroll max-h-64 overflow-y-auto">
           <table className="mono w-full text-xs">
@@ -185,7 +185,7 @@ export function TracesChart({
   }
 
   return (
-    <div className="card relative h-full min-w-0 p-5">
+    <div className="card relative h-full min-w-0 p-4 sm:p-5">
       {header}
       <div ref={plotRef} className="relative">
         <svg

@@ -16,6 +16,12 @@ class ProjectUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
 
 
+class ProjectActivity(BaseModel):
+    trace_count: int
+    error_count: int
+    last_trace_at: datetime | None
+
+
 class ProjectOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

@@ -13,6 +13,12 @@ export interface AuthProviders {
   google: boolean;
 }
 
+export interface ProjectActivity {
+  trace_count: number;
+  error_count: number;
+  last_trace_at: string | null;
+}
+
 export interface Project {
   id: string;
   organization_id: string;

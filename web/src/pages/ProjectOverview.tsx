@@ -23,7 +23,6 @@ import {
   Menu,
   MenuItem,
   PrimaryButton,
-  SearchInput,
   Spinner,
   TextInput,
 } from "../components/ui";
@@ -390,13 +389,6 @@ export function ProjectOverviewPage() {
             </span>
           )}
         </h3>
-        <SearchInput
-          placeholder="Search name or trace id…"
-          aria-label="Search traces"
-          value={searchInput}
-          onChange={(e) => setSearchInput(e.target.value)}
-          className="w-full sm:w-60"
-        />
         <Menu
           label="Filter by status"
           triggerClassName={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition-colors hover:bg-surface-3 ${
@@ -604,7 +596,15 @@ export function ProjectOverviewPage() {
   );
 
   return (
-    <Layout title="Overview" actions={actions}>
+    <Layout
+      title="Overview"
+      actions={actions}
+      traceSearch={{
+        value: searchInput,
+        onChange: setSearchInput,
+        onSubmit: () => tableRef.current?.scrollIntoView(),
+      }}
+    >
       <div className="flex flex-col gap-5">
         {stats.isError ? (
           <div
@@ -679,7 +679,7 @@ export function ProjectOverviewPage() {
 
         {quality.data && <QualityCard summaries={quality.data} />}
 
-        <div ref={tableRef} className="scroll-mt-20">
+        <div ref={tableRef} className="scroll-mt-28 lg:scroll-mt-20">
           {traces.isError ? (
             <EmptyState title="Could not load traces">
               <p role="alert" className="mt-1 text-critical">

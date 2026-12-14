@@ -26,11 +26,11 @@ export function ScoreChip({
 }) {
   return (
     <span
-      className="mono inline-flex max-w-[180px] items-center gap-1.5 rounded-md border border-hairline bg-surface-2 px-1.5 py-0.5 text-[10.5px]"
+      className="mono inline-flex max-w-[min(100%,180px)] items-center gap-1.5 rounded-md border border-hairline bg-surface-2 px-1.5 py-0.5 text-[10.5px]"
       title={`${name}: ${formatScore(value)}`}
     >
       <span className="truncate text-ink-muted">{name}</span>
-      <span className={`shrink-0 tabular-nums ${scoreTone(value)}`}>{formatScore(value)}</span>
+      <span className={`max-w-[70%] shrink-0 truncate tabular-nums ${scoreTone(value)}`}>{formatScore(value)}</span>
     </span>
   );
 }
@@ -46,7 +46,7 @@ export function ScoreChips({
   const entries = Object.entries(scores ?? {});
   if (entries.length === 0) return <span className="text-ink-muted">—</span>;
   return (
-    <span className="inline-flex flex-wrap items-center gap-1">
+    <span className="inline-flex max-w-full flex-wrap items-center gap-1">
       {entries.slice(0, max).map(([name, value]) => (
         <ScoreChip key={name} name={name} value={value} />
       ))}
