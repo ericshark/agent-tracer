@@ -326,6 +326,7 @@ export function Menu({
   placement = "bottom",
   label,
   triggerClassName,
+  menuClassName,
 }: {
   trigger: ReactNode;
   children: (close: () => void) => ReactNode;
@@ -333,6 +334,7 @@ export function Menu({
   placement?: "bottom" | "top";
   label: string;
   triggerClassName?: string;
+  menuClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -345,14 +347,21 @@ export function Menu({
     const items = () =>
       Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])') ?? []);
 
-    // Move initial focus to the first menuitem when opened.
     const initialItems = items();
-    initialItems[0]?.focus();
+    (initialItems.find((item) => item.ariaCurrent === "true") ?? initialItems[0])?.focus();
+
+    let prefix = "";
+    let lastTyped = 0;
 
     const onDown = (event: MouseEvent) => {
       if (ref.current && !ref.current.contains(event.target as Node)) setOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Tab") {
+        setOpen(false);
+        triggerRef.current?.focus();
+        return;
+      }
       if (event.key === "Escape") {
         event.preventDefault();
         setOpen(false);
@@ -376,6 +385,13 @@ export function Menu({
       } else if (event.key === "End") {
         event.preventDefault();
         list[list.length - 1]?.focus();
+      } else if (event.key.length === 1 && event.key !== " " && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        const key = event.key.toLowerCase();
+        prefix = event.timeStamp - lastTyped < 600 && prefix !== key ? prefix + key : key;
+        lastTyped = event.timeStamp;
+        const start = prefix.length > 1 ? Math.max(currentIdx, 0) : currentIdx + 1;
+        const ordered = [...list.slice(start), ...list.slice(0, start)];
+        ordered.find((item) => item.textContent?.trim().toLowerCase().startsWith(prefix))?.focus();
       }
     };
     document.addEventListener("mousedown", onDown);
@@ -414,7 +430,7 @@ export function Menu({
         <div
           ref={menuRef}
           role="menu"
-          className={`absolute z-40 min-w-40 rounded-lg border border-hairline bg-surface-2 p-1 shadow-xl ${
+          className={`absolute z-40 ${menuClassName ?? "min-w-40"} rounded-lg border border-hairline bg-surface-2 p-1 shadow-xl ${
             align === "right" ? "right-0" : "left-0"
           } ${placement === "bottom" ? "top-full mt-1.5" : "bottom-full mb-1.5"}`}
         >
@@ -438,6 +454,8 @@ export function MenuItem({
     <button
       type="button"
       role="menuitem"
+      aria-current={active || undefined}
+      tabIndex={-1}
       onClick={onSelect}
       className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-surface-3 ${
         active ? "text-accent" : "text-ink-secondary hover:text-ink"

@@ -7,6 +7,7 @@ import { formatCost, formatDuration, formatTokens } from "../lib/format";
 import type { StatsBucket } from "../lib/types";
 import { useAuth } from "../state/auth";
 import {
+  CheckCircleIcon,
   ChevronDownIcon,
   ChevronsLeftIcon,
   CompareIcon,
@@ -292,6 +293,8 @@ function Sidebar({
   const navigate = useNavigate();
   const projects = useQuery({ queryKey: ["projects"], queryFn: api.listProjects });
 
+  const projectList = projects.data ?? [];
+  const currentProject = projectList.find((project) => project.id === projectId);
   const path = location.pathname;
   const onCompare = path.endsWith(`/${projectId}/compare`);
   // First path segment after the project id decides which nav item is lit.
@@ -367,24 +370,38 @@ function Sidebar({
           <>
             <div className="my-3 border-t border-hairline" />
             <SectionLabel narrow={narrow}>Project</SectionLabel>
-            {!narrow && projects.data && (
-              <div className="relative mb-2 px-1">
-                <select
-                  aria-label="Switch project"
-                  className="mono w-full appearance-none truncate rounded-lg border border-hairline bg-surface-1 py-1.5 pr-7 pl-2.5 text-xs text-ink focus:border-accent/60 focus:outline-none"
-                  value={projectId}
-                  onChange={(event) => navigate(`/projects/${event.target.value}`)}
+            {!narrow && projectList.length > 0 && (
+              <div className="mb-2">
+                <Menu
+                  label={currentProject ? `Switch project, current project ${currentProject.name}` : "Switch project"}
+                  align="left"
+                  triggerClassName="group mono flex w-full items-center gap-2 rounded-lg border border-hairline bg-surface-1 px-2.5 py-2 text-left text-xs text-ink hover:bg-surface-2 aria-expanded:border-accent/60"
+                  menuClassName="panel-scroll mono max-h-[min(18rem,45dvh)] w-full overflow-y-auto overscroll-contain"
+                  trigger={
+                    <>
+                      <span className="flex-1 truncate" title={currentProject?.name}>
+                        {currentProject?.name ?? "Switch project"}
+                      </span>
+                      <ChevronDownIcon size={13} className="shrink-0 text-ink-muted group-aria-expanded:rotate-180" />
+                    </>
+                  }
                 >
-                  {projects.data.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDownIcon
-                  size={13}
-                  className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-ink-muted"
-                />
+                  {(close) =>
+                    projectList.map((project) => (
+                      <MenuItem
+                        key={project.id}
+                        active={project.id === projectId}
+                        onSelect={() => {
+                          close();
+                          if (project.id !== projectId) navigate(`/projects/${project.id}`);
+                        }}
+                      >
+                        <span className="flex-1 py-1 wrap-anywhere">{project.name}</span>
+                        {project.id === projectId && <CheckCircleIcon size={15} className="shrink-0" />}
+                      </MenuItem>
+                    ))
+                  }
+                </Menu>
               </div>
             )}
             <NavItem

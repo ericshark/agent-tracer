@@ -327,6 +327,29 @@ describe("Accessible UI primitives (Modal, Menu, CopyButton)", () => {
     expect(document.activeElement).toBe(third);
   });
 
+  it("opens on the current project, supports typing a prefix, and restores focus on Escape", () => {
+    render(
+      <Menu label="Switch project" trigger="Support">
+        {(close) => (
+          <>
+            <MenuItem onSelect={close}>Backend</MenuItem>
+            <MenuItem onSelect={close}>Billing</MenuItem>
+            <MenuItem active onSelect={close}>Support</MenuItem>
+          </>
+        )}
+      </Menu>,
+    );
+    const trigger = screen.getByRole("button", { name: "Switch project" });
+    fireEvent.click(trigger);
+    expect(screen.getByRole("menuitem", { current: true })).toHaveFocus();
+    fireEvent.keyDown(document, { key: "b" });
+    fireEvent.keyDown(document, { key: "i" });
+    expect(screen.getByRole("menuitem", { name: "Billing" })).toHaveFocus();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(trigger).toHaveFocus();
+  });
+
   it("CopyButton handles rejected clipboard writes without throwing", async () => {
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
