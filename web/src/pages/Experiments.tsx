@@ -266,7 +266,7 @@ export function ExperimentsPage() {
                         to={`/projects/${projectId}/experiments/${experiment.id}`}
                         className="block max-w-[280px] truncate text-ink hover:text-accent"
                       >
-                        {experiment.name}
+                        {experiment.name}{experiment.approved_baseline_id === experiment.id && " · Approved baseline"}
                       </Link>
                       <span className="block text-[10.5px] text-ink-muted">
                         {experiment.target.type === "sdk" ? "SDK run" : experiment.target.model}

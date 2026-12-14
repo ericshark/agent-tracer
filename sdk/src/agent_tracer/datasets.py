@@ -19,6 +19,7 @@ class DatasetItem:
     input: Any
     expected_output: Any = None
     metadata: dict[str, Any] | None = None
+    case_id: str | None = None
 
 
 @dataclass

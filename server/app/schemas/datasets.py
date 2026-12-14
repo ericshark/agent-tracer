@@ -79,14 +79,22 @@ class DatasetItemList(BaseModel):
 
 
 class TraceSource(BaseModel):
+    capture_id: uuid.UUID | None = None
+    input: Any = None
+    expected_output: Any = None
+    _size = field_validator("input", "expected_output")(_check_size)
+
     trace_pk: uuid.UUID
     # Omitted → the trace's root span.
     span_pk: uuid.UUID | None = None
 
 
+class DashboardDatasetCreate(DatasetCreate):
+    capture: TraceSource | None = None
+
+
 class ItemsFromTraces(BaseModel):
-    """Capture recorded runs as test cases: the span's input becomes the case
-    input and its output the expected output (editable afterwards)."""
+    """Omitted fields use recorded values. Explicit null clears an expectation."""
 
     sources: list[TraceSource] = Field(min_length=1, max_length=500)
 

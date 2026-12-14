@@ -76,6 +76,8 @@ def _make_factory(compare_payload=None, score_summary=None):
                 },
             )
         if request.url.path == "/v1/experiments/compare":
+            if compare_payload == "missing":
+                return httpx.Response(404, json={"detail": "No approved baseline"})
             return httpx.Response(200, json=compare_payload or {})
         return httpx.Response(404, json={"detail": "not found"})
 
@@ -180,9 +182,7 @@ def test_cli_eval_fails_on_statistically_significant_regression(monkeypatch, cap
             ]
         },
     }
-    factory, calls = _make_factory(
-        compare_payload=compare, score_summary={"exact": {"mean": 0.6}}
-    )
+    factory, calls = _make_factory(compare_payload=compare, score_summary={"exact": {"mean": 0.6}})
 
     code = main(
         [
@@ -230,9 +230,7 @@ def test_cli_eval_inconclusive_ci_does_not_fail_regression_gate(monkeypatch):
             ]
         },
     }
-    factory, _ = _make_factory(
-        compare_payload=compare, score_summary={"exact": {"mean": 0.75}}
-    )
+    factory, _ = _make_factory(compare_payload=compare, score_summary={"exact": {"mean": 0.75}})
 
     code = main(
         [
@@ -267,3 +265,38 @@ def test_cli_eval_rejects_bad_min_score_syntax(monkeypatch, capsys):
     )
     assert code == 2
     assert "Invalid --min-score" in capsys.readouterr().err
+
+
+def test_gate_without_paired_scores():
+    from agent_tracer.cli import evaluate_gate
+
+    run = types.SimpleNamespace(
+        id="b", name="candidate", status="completed", items=[], scores={}, error_count=0, url=""
+    )
+    ok, _, report = evaluate_gate(
+        run,
+        comparison={"baseline_id": "a", "coverage": {"b": {"scored": 0, "edited": 1}}},
+        min_scores={},
+        fail_on_regression=True,
+    )
+    assert not ok and "Gate Inconclusive" in report and "1 edited" in report
+
+
+def test_missing_approved_baseline_is_inconclusive(monkeypatch, capsys):
+    _register_fake_module(monkeypatch)
+    factory, _ = _make_factory(compare_payload="missing")
+    code = main(
+        [
+            "eval",
+            "--module",
+            "fake_eval_target:upper_task",
+            "--dataset",
+            "capitals",
+            "--baseline",
+            "approved",
+            "--fail-on-regression",
+        ],
+        tracer_factory=factory,
+    )
+    report = capsys.readouterr().out
+    assert code == 1 and "Gate Inconclusive" in report and "baseline unavailable" in report

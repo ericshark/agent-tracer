@@ -11,7 +11,14 @@ from app.api.deps import (
     get_read_project,
     get_write_project,
 )
-from app.core.experiments import JOB_KIND, compare_experiments, item_progress
+from app.core.experiments import (
+    JOB_KIND,
+    compare_experiments,
+    content_revision,
+    evaluator_definitions,
+    item_progress,
+    pin_cases,
+)
 from app.core.jobs import enqueue, notify
 from app.db import get_db
 from app.models import (
@@ -19,6 +26,7 @@ from app.models import (
     DatasetItem,
     Evaluator,
     Experiment,
+    ExperimentBaseline,
     ExperimentItem,
     OrganizationMember,
     Project,
@@ -40,10 +48,29 @@ MAX_COMPARE = 6
 
 async def _outs(db: AsyncSession, experiments: list[Experiment]) -> list[ExperimentOut]:
     progress = await item_progress(db, [e.id for e in experiments])
+    baselines = dict(
+        (
+            await db.execute(
+                select(ExperimentBaseline.dataset_id, ExperimentBaseline.experiment_id).where(
+                    ExperimentBaseline.dataset_id.in_(
+                        [e.dataset_id for e in experiments if e.dataset_id]
+                    )
+                )
+            )
+        ).all()
+    )
     outs = []
     for experiment in experiments:
         out = ExperimentOut.model_validate(experiment)
         out.item_count, out.completed_count = progress.get(experiment.id, (0, 0))
+        out.approved_baseline_id = baselines.get(experiment.dataset_id)
+        revision = (experiment.meta or {}).get("prompt_revision")
+        if isinstance(revision, str) and revision:
+            out.prompt_revision = revision
+        elif experiment.target.get("type") == "prompt":
+            out.prompt_revision = content_revision(
+                {k: experiment.target.get(k) for k in ("system", "messages")}
+            )
         outs.append(out)
     return outs
 
@@ -78,6 +105,7 @@ async def _load(
 
 
 async def _start(db: AsyncSession, experiment: Experiment) -> None:
+    await pin_cases(db, experiment)
     await enqueue(
         db,
         JOB_KIND,
@@ -120,14 +148,15 @@ async def create_experiment(
     dataset = await db.get(Dataset, payload.dataset_id)
     if dataset is None or dataset.project_id != project.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Dataset not found")
-    if payload.evaluator_ids:
-        found = await db.execute(
-            select(func.count())
-            .select_from(Evaluator)
-            .where(Evaluator.project_id == project.id, Evaluator.id.in_(payload.evaluator_ids))
+    evaluators = (
+        await db.scalars(
+            select(Evaluator).where(
+                Evaluator.project_id == project.id, Evaluator.id.in_(payload.evaluator_ids)
+            )
         )
-        if found.scalar_one() != len(set(payload.evaluator_ids)):
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Evaluator not found")
+    ).all()
+    if len(evaluators) != len(set(payload.evaluator_ids)):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Evaluator not found")
     cases = (
         (
             await db.execute(
@@ -148,6 +177,7 @@ async def create_experiment(
         name=payload.name,
         description=payload.description,
         target=payload.target.model_dump(exclude_none=True),
+        evaluator_snapshot=evaluator_definitions(evaluators),
         evaluator_ids=[str(e) for e in payload.evaluator_ids],
         meta=payload.metadata,
     )
@@ -158,6 +188,8 @@ async def create_experiment(
             experiment_id=experiment.id,
             project_id=project.id,
             dataset_item_id=case.id,
+            case_id=f"dataset:{case.id}",
+            case_metadata=case.meta,
             input=case.input,
             expected_output=case.expected_output,
         )
@@ -173,9 +205,7 @@ def _parse_compare_ids(ids: str) -> list[uuid.UUID]:
     except ValueError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Invalid experiment id") from exc
     if len(set(experiment_ids)) != len(experiment_ids):
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST, "Duplicate experiment ids are not allowed"
-        )
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Duplicate experiment ids are not allowed")
     if not 2 <= len(experiment_ids) <= MAX_COMPARE:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST, f"Pick between 2 and {MAX_COMPARE} experiments"
@@ -210,6 +240,31 @@ async def compare(
     experiment_ids = _parse_compare_ids(ids)
     experiments = [await _load(db, user, experiment_id) for experiment_id in experiment_ids]
     return await _build_compare_response(db, experiments)
+
+
+@router.put("/api/experiments/{experiment_id}/baseline")
+async def approve_baseline(
+    experiment_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> ExperimentOut:
+    experiment = await _load(db, user, experiment_id, min_role="member")
+    if experiment.status != "completed" or not experiment.dataset_id:
+        raise HTTPException(409, "Choose a completed dataset experiment")
+    dataset = await db.scalar(
+        select(Dataset)
+        .where(Dataset.id == experiment.dataset_id, Dataset.project_id == experiment.project_id)
+        .with_for_update()
+    )
+    if not dataset:
+        raise HTTPException(404, "Dataset not found")
+    baseline = await db.get(ExperimentBaseline, dataset.id)
+    if baseline:
+        baseline.experiment_id = experiment.id
+    else:
+        db.add(ExperimentBaseline(dataset_id=dataset.id, experiment_id=experiment.id))
+    await db.commit()
+    return await _out(db, experiment)
 
 
 @router.get("/api/experiments/{experiment_id}", response_model=ExperimentOut)
@@ -257,8 +312,10 @@ async def delete_experiment(
 # ------------------------------------------------------------- SDK-facing (/v1)
 
 
-async def _load_v1(db: AsyncSession, project: Project, experiment_id: uuid.UUID) -> Experiment:
-    experiment = await db.get(Experiment, experiment_id)
+async def _load_v1(
+    db: AsyncSession, project: Project, experiment_id: uuid.UUID, *, lock=False
+) -> Experiment:
+    experiment = await db.get(Experiment, experiment_id, with_for_update=lock)
     if experiment is None or experiment.project_id != project.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Experiment not found")
     return experiment
@@ -283,6 +340,7 @@ async def create_experiment_v1(
         ).scalar_one_or_none()
         if dataset_id is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"Dataset {payload.dataset!r} not found")
+    by_name = {}
     evaluator_ids: list[str] = []
     if payload.evaluators:
         result = await db.execute(
@@ -303,7 +361,13 @@ async def create_experiment_v1(
         name=payload.name,
         description=payload.description,
         status="running",
-        target={"type": "sdk"},
+        target={
+            "type": "sdk",
+            "local_evaluators": [e.model_dump() for e in payload.local_evaluators]
+            if payload.local_evaluators is not None
+            else None,
+        },
+        evaluator_snapshot=evaluator_definitions(by_name.values()),
         evaluator_ids=evaluator_ids,
         meta=payload.metadata,
     )
@@ -319,17 +383,22 @@ async def add_experiment_items_v1(
     project: Project = Depends(get_write_project),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    experiment = await _load_v1(db, project, experiment_id)
-    if experiment.target.get("type") != "sdk" or experiment.status != "running":
+    experiment = await _load_v1(db, project, experiment_id, lock=True)
+    if (
+        experiment.target.get("type") != "sdk"
+        or experiment.status != "running"
+        or experiment.case_revision
+    ):
         raise HTTPException(status.HTTP_409_CONFLICT, "This experiment is not accepting results")
     known_cases: set[uuid.UUID] = set()
     wanted = {i.dataset_item_id for i in payload.items if i.dataset_item_id is not None}
     if wanted:
-        result = await db.execute(
-            select(DatasetItem.id).where(
-                DatasetItem.project_id == project.id, DatasetItem.id.in_(wanted)
-            )
+        query = select(DatasetItem.id).where(
+            DatasetItem.project_id == project.id, DatasetItem.id.in_(wanted)
         )
+        if experiment.dataset_id:
+            query = query.where(DatasetItem.dataset_id == experiment.dataset_id)
+        result = await db.execute(query)
         known_cases = set(result.scalars())
     for item in payload.items:
         scores = {
@@ -349,6 +418,12 @@ async def add_experiment_items_v1(
                 dataset_item_id=item.dataset_item_id
                 if item.dataset_item_id in known_cases
                 else None,
+                case_id=f"dataset:{item.dataset_item_id}"
+                if item.dataset_item_id in known_cases
+                else f"inline:{item.case_id}"
+                if item.case_id
+                else None,
+                case_metadata=item.case_metadata,
                 input=item.input,
                 expected_output=item.expected_output,
                 output=item.output,
@@ -371,8 +446,13 @@ async def complete_experiment_v1(
 ) -> ExperimentOut:
     """Signal that all results are uploaded. Evaluation runs in the background;
     poll `GET /v1/experiments/{id}` until `status` is `completed`."""
-    experiment = await _load_v1(db, project, experiment_id)
-    if experiment.status == "running":
+    experiment = await _load_v1(db, project, experiment_id, lock=True)
+    if (
+        experiment.target.get("type") == "sdk"
+        and experiment.status == "running"
+        and not experiment.case_revision
+    ):
+        experiment.status = "pending"
         await _start(db, experiment)
     return await _out(db, experiment)
 
@@ -384,6 +464,18 @@ async def compare_v1(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """Compare two or more experiments within the authenticated API key's project."""
+    if ids.startswith("approved,"):
+        try:
+            candidate_id = uuid.UUID(ids.removeprefix("approved,"))
+        except ValueError as exc:
+            raise HTTPException(422, "Expected approved and one candidate id") from exc
+        candidate = await _load_v1(db, project, candidate_id)
+        baseline = (
+            await db.get(ExperimentBaseline, candidate.dataset_id) if candidate.dataset_id else None
+        )
+        if not baseline:
+            raise HTTPException(404, "No approved baseline for this dataset")
+        ids = f"{baseline.experiment_id},{candidate.id}"
     experiment_ids = _parse_compare_ids(ids)
     experiments = [await _load_v1(db, project, experiment_id) for experiment_id in experiment_ids]
     return await _build_compare_response(db, experiments)

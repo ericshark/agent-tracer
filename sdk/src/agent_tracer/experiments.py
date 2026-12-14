@@ -30,7 +30,9 @@ from .serialize import safe_json
 _UPLOAD_BATCH = 200
 
 
-def evaluator(name_or_func: Any = None, *, name: str | None = None) -> Any:
+def evaluator(
+    name_or_func: Any = None, *, name: str | None = None, config: dict[str, Any] | None = None
+) -> Any:
     """Mark a function as a local evaluator and name the score it produces.
 
         @evaluator
@@ -42,6 +44,7 @@ def evaluator(name_or_func: Any = None, *, name: str | None = None) -> Any:
     """
 
     def decorate(func: Callable) -> Callable:
+        func.score_config = config  # type: ignore[attr-defined]
         func.score_name = name or getattr(func, "__name__", "score")  # type: ignore[attr-defined]
         return func
 
@@ -50,6 +53,16 @@ def evaluator(name_or_func: Any = None, *, name: str | None = None) -> Any:
     if isinstance(name_or_func, str):
         name = name_or_func
     return decorate
+
+
+def _local_definitions(evaluators: list[Callable]) -> list[dict[str, Any]]:
+    return [
+        {
+            "name": getattr(func, "score_name", None) or getattr(func, "__name__", "score"),
+            "config": safe_json(getattr(func, "score_config", None)),
+        }
+        for func in evaluators
+    ]
 
 
 def _call_evaluator(func: Callable, item: DatasetItem, output: Any) -> dict[str, Any] | None:
@@ -131,6 +144,7 @@ def _as_items(tracer: Any, dataset: Any) -> tuple[str | None, list[DatasetItem]]
             items.append(
                 DatasetItem(
                     id="",
+                    case_id=raw.get("case_id"),
                     input=raw["input"],
                     expected_output=raw.get("expected_output"),
                     metadata=raw.get("metadata"),
@@ -155,6 +169,8 @@ def _build_upload_payload(
     return [
         {
             "dataset_item_id": item.id or None,
+            **({"case_id": item.case_id} if item.case_id else {}),
+            "case_metadata": prepare(item.metadata),
             "input": prepare(result.input),
             "expected_output": prepare(result.expected_output),
             "output": prepare(result.output),
@@ -195,6 +211,7 @@ def run_experiment(
             "description": description,
             "dataset": dataset_name,
             "evaluators": list(server_evaluators),
+            "local_evaluators": _local_definitions(local),
             "metadata": {**_git_metadata(), **(metadata or {})} or None,
         },
     )
@@ -325,6 +342,7 @@ async def async_run_experiment(
             "description": description,
             "dataset": dataset_name,
             "evaluators": list(server_evaluators),
+            "local_evaluators": _local_definitions(local),
             "metadata": {**(await asyncio.to_thread(_git_metadata)), **(metadata or {})} or None,
         },
     )
@@ -367,12 +385,8 @@ async def async_run_experiment(
                         score = await _call_evaluator_async(func, item, output)
                     except Exception as exc:
                         score = None
-                        label = getattr(
-                            func, "score_name", getattr(func, "__name__", "evaluator")
-                        )
-                        tracer_logger().warning(
-                            "agent-tracer: evaluator %s failed: %s", label, exc
-                        )
+                        label = getattr(func, "score_name", getattr(func, "__name__", "evaluator"))
+                        tracer_logger().warning("agent-tracer: evaluator %s failed: %s", label, exc)
                     if score is not None:
                         result.scores.append(score)
             return result

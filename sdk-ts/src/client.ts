@@ -439,6 +439,7 @@ export class TraceHandle {
 // ------------------------------------------------------------------ Datasets
 
 export interface DatasetItem {
+  caseId?: string;
   id: string;
   input: unknown;
   expectedOutput?: unknown;
@@ -446,6 +447,7 @@ export interface DatasetItem {
 }
 
 export interface DatasetItemInput {
+  caseId?: string;
   input: unknown;
   expectedOutput?: unknown;
   expected_output?: unknown;
@@ -567,6 +569,7 @@ export type LocalEvaluatorReturn =
   | undefined;
 
 export interface LocalEvaluator {
+  config?: Record<string, unknown>;
   name: string;
   fn: (ctx: LocalEvaluatorContext) => LocalEvaluatorReturn | Promise<LocalEvaluatorReturn>;
 }
@@ -1047,6 +1050,7 @@ export class AgentTracer {
     } else if (Array.isArray(options.dataset)) {
       items = options.dataset.map((raw) => ({
         id: "",
+        caseId: raw.caseId,
         input: raw.input,
         expectedOutput: raw.expectedOutput ?? raw.expected_output ?? null,
         metadata: raw.metadata ?? null,
@@ -1065,6 +1069,9 @@ export class AgentTracer {
       description: options.description ?? null,
       dataset: datasetName,
       evaluators: options.serverEvaluators ?? [],
+      local_evaluators: (options.evaluators ?? []).map(({ name, config }) => ({
+        name, config: this._prepareValue(config ?? null),
+      })),
       metadata: options.metadata ?? null,
     });
     const experimentId = created.id;
@@ -1149,6 +1156,8 @@ export class AgentTracer {
     const uploadPayload = items.map((item, idx) => {
       const r = results[idx]!;
       return {
+        case_id: item.caseId,
+        case_metadata: this._prepareValue(item.metadata ?? null),
         dataset_item_id: item.id || null,
         input: this._prepareValue(r.input),
         expected_output: this._prepareValue(r.expectedOutput),

@@ -105,6 +105,42 @@ async def test_capture_items_from_traces(user_client, project, api_key):
     assert from_root["expected_output"] == {"answer": "sunny"}
     assert from_llm["source_span_pk"] == llm_pk
     assert from_llm["expected_output"]["content"] == "check the forecast"
+    url = f"/api/datasets/{dataset['id']}/items/from-traces"
+    source = dict(
+        trace_pk=trace["id"],
+        span_pk=llm_pk,
+        capture_id=str(uuid.uuid4()),
+        input="reviewed",
+        expected_output=None,
+    )
+    failed = await client.post(
+        url, json={"sources": [source, dict(source, span_pk=str(uuid.uuid4()))]}, headers=headers
+    )
+    assert failed.status_code == 404
+    source["expected_output"] = "approved"
+    saved = (await client.post(url, json={"sources": [source, source]}, headers=headers)).json()
+    assert saved[0] == saved[1]
+    assert saved[0]["input"] == "reviewed" and saved[0]["source_span_pk"] == llm_pk
+    assert saved[0]["expected_output"] == "approved"
+    retry = await client.post(url, json={"sources": [source]}, headers=headers)
+    assert retry.json()[0]["id"] == saved[0]["id"]
+    assert retry.json()[0]["expected_output"] == "approved"
+    assert (await client.get(url.removesuffix("/from-traces"), headers=headers)).json()[
+        "total"
+    ] == 3
+    source["expected_output"] = None
+    assert (await client.post(url, json={"sources": [source]}, headers=headers)).status_code == 409
+    source["capture_id"] = str(uuid.uuid4())
+    blank = await client.post(url, json={"sources": [source]}, headers=headers)
+    assert blank.json()[0]["expected_output"] is None
+    create_url = f"/api/projects/{project['id']}/datasets"
+    payload = {"name": "review", "capture": dict(source, span_pk=str(uuid.uuid4()))}
+    assert (await client.post(create_url, json=payload, headers=headers)).status_code == 404
+    payload["capture"] = source
+    created = await client.post(create_url, json=payload, headers=headers)
+    assert created.json()["item_count"] == 1
+    replay = (await client.post(create_url, json=payload, headers=headers)).json()
+    assert replay["id"] == created.json()["id"] and replay["item_count"] == 1
 
 
 async def test_import_and_export(user_client, project):

@@ -46,6 +46,14 @@ export function ExperimentDetailPage() {
     });
   }, [projectId, experimentId, active, queryClient]);
 
+  const approve = useMutation({
+    mutationFn: () => api.approveBaseline(experimentId!),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["experiment"] });
+      void queryClient.invalidateQueries({ queryKey: ["experiments", projectId] });
+    },
+  });
+
   const remove = useMutation({
     mutationFn: () => api.deleteExperiment(experimentId!),
     onSuccess: () => {
@@ -85,6 +93,21 @@ export function ExperimentDetailPage() {
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <h2 className="mono text-xl text-ink">{data.name}</h2>
         <ExperimentStatus experiment={data} />
+        {data.approved_baseline_id === data.id ? (
+          <span className="text-sm text-good">Approved baseline</span>
+        ) : data.dataset_id && data.status === "completed" && (
+          <>
+            {data.approved_baseline_id && (
+              <Link className="text-sm text-accent" to={`/projects/${projectId}/experiments/compare?ids=${data.approved_baseline_id},${data.id}`}>
+                Compare with approved baseline
+              </Link>
+            )}
+            <GhostButton disabled={approve.isPending} onClick={() => {
+              if (!data.approved_baseline_id || window.confirm("Replace the approved baseline for this dataset?")) approve.mutate();
+            }}>Approve as baseline</GhostButton>
+          </>
+        )}
+        {approve.isError && <span className="text-critical">{approve.error.message}</span>}
         <GhostButton
           className="ml-auto !py-1 text-xs hover:!text-critical"
           disabled={remove.isPending}
@@ -95,6 +118,21 @@ export function ExperimentDetailPage() {
           Delete
         </GhostButton>
       </div>
+
+      <details className="card mb-4 min-w-0 p-3 text-sm">
+        <summary className="cursor-pointer break-words">
+          Run definition · Cases {data.case_revision?.slice(0, 12) ?? "unknown"}
+          {data.prompt_revision && ` · Prompt ${data.prompt_revision.slice(0, 12)}`}
+          {typeof data.meta?.git_sha === "string" && ` · Git ${data.meta.git_sha}`}
+        </summary>
+        <pre className="mono mt-3 overflow-auto text-xs">{JSON.stringify({
+          case_revision: data.case_revision ?? "unknown",
+          prompt_revision: data.prompt_revision,
+          target: data.target,
+          server_evaluators: data.evaluator_snapshot ?? "unknown",
+          metadata: data.meta,
+        }, null, 2)}</pre>
+      </details>
 
       {data.error && (
         <p className="mb-4 rounded-lg border border-critical/40 bg-critical/10 px-3 py-2 text-sm">
@@ -148,6 +186,13 @@ export function ExperimentDetailPage() {
                   <tr key={row.id} className="border-b border-hairline align-top last:border-0 hover:bg-surface-2/60">
                     <td className="max-w-[240px] px-5 py-2.5 break-words text-ink-secondary">
                       {preview(row.input, 110)}
+                      <details className="mt-1 text-xs">
+                        <summary className="cursor-pointer">Saved case</summary>
+                        <pre className="whitespace-pre-wrap break-all">{JSON.stringify({
+                          id: row.case_id, input: row.input, expected_output: row.expected_output,
+                          metadata: row.case_metadata,
+                        }, null, 2)}</pre>
+                      </details>
                     </td>
                     <td className="max-w-[200px] px-3 py-2.5 break-words text-ink-muted">
                       {preview(row.expected_output, 90)}

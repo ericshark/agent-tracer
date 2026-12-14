@@ -243,6 +243,7 @@ describe("Datasets & Experiments", () => {
       evaluators: [
         {
           name: "exact",
+          config: { strict: true },
           fn: ({ output, expected }) => output === expected,
         },
       ],
@@ -255,6 +256,9 @@ describe("Datasets & Experiments", () => {
     expect(result.errorCount).toBe(1);
     expect(result.scores).toEqual({ exact: 1.0, judge: 0.9 });
 
+    expect(calls.find((c) => c.url.endsWith("/v1/experiments"))?.body).toMatchObject({
+      local_evaluators: [{ name: "exact", config: { strict: true } }],
+    });
     const uploaded = calls.find((c) => c.url.endsWith("/v1/experiments/exp-1/items"))?.body as {
       items: Array<{ error: string | null; scores: Array<{ name: string; value: unknown }> }>;
     };

@@ -247,8 +247,7 @@ async def _record_run(
     )
     # Deterministic trace/span ids make retries idempotent (upsert, never duplicate).
     trace_id = (
-        item.trace_id
-        or hashlib.sha256(f"exp:{experiment.id}:{item.id}".encode()).hexdigest()[:32]
+        item.trace_id or hashlib.sha256(f"exp:{experiment.id}:{item.id}".encode()).hexdigest()[:32]
     )
     span_id = hashlib.sha256(f"exp-span:{experiment.id}:{item.id}".encode()).hexdigest()[:16]
     ended = run["started_at"] + timedelta(milliseconds=run["latency_ms"])
@@ -478,7 +477,13 @@ async def run_experiment(db: AsyncSession, payload: dict[str, Any]) -> None:
     overrides = await db.execute(select(ModelPrice).where(ModelPrice.project_id == project.id))
     prices = build_price_table(overrides.scalars())
     evaluators: list[Evaluator] = []
-    if experiment.evaluator_ids:
+    if experiment.evaluator_snapshot is not None:
+        evaluators = [
+            Evaluator(name=e["name"], template=e["template"], config=e["config"])
+            for e in experiment.evaluator_snapshot
+        ]
+    elif experiment.evaluator_ids:
+        # Only pre-migration jobs can lack a saved definition.
         ids = [uuid.UUID(str(e)) for e in experiment.evaluator_ids]
         result = await db.execute(
             select(Evaluator).where(Evaluator.project_id == project.id, Evaluator.id.in_(ids))
@@ -538,9 +543,7 @@ async def run_experiment(db: AsyncSession, payload: dict[str, Any]) -> None:
         for item in items:
             if not item.evaluated:
                 await evaluate_item(db, item, evaluators, creds, prices=prices)
-        still_exists = await db.scalar(
-            select(Experiment.id).where(Experiment.id == experiment_id)
-        )
+        still_exists = await db.scalar(select(Experiment.id).where(Experiment.id == experiment_id))
         if still_exists is None:
             logger.info("Experiment %s deleted mid-run; stopping", experiment_id)
             return
@@ -563,11 +566,47 @@ async def run_experiment(db: AsyncSession, payload: dict[str, Any]) -> None:
 # ------------------------------------------------------------------ comparison
 
 
+def evaluator_definitions(evaluators):
+    return [
+        dict(id=str(e.id), name=e.name, template=e.template, config=e.config)
+        for e in sorted(evaluators, key=lambda e: e.name)
+    ]
+
+
+def content_revision(value):
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+async def pin_cases(db: AsyncSession, experiment: Experiment) -> None:
+    # Existing immutable item rows are the manifest. Hash a sorted multiset so
+    # SDK batch order cannot affect the revision and duplicates remain counted.
+    await db.flush()
+    cases = await db.execute(
+        select(
+            ExperimentItem.case_id,
+            ExperimentItem.input,
+            ExperimentItem.expected_output,
+            ExperimentItem.case_metadata,
+        ).where(ExperimentItem.experiment_id == experiment.id)
+    )
+    experiment.case_revision = content_revision(
+        sorted(content_revision(list(row)) for row in cases)
+    )
+
+
 def _item_key(item: ExperimentItem) -> str:
+    if item.case_id:
+        return item.case_id
     if item.dataset_item_id is not None:
-        return str(item.dataset_item_id)
+        return f"dataset:{item.dataset_item_id}"
     encoded = json.dumps(item.input, sort_keys=True, default=str)
     return "input:" + hashlib.sha256(encoded.encode()).hexdigest()[:24]
+
+
+def _snapshot(item: ExperimentItem) -> str:
+    return json.dumps([item.input, item.expected_output, item.case_metadata], sort_keys=True)
 
 
 def _score_value(item: ExperimentItem | None, name: str) -> float | None:
@@ -591,20 +630,53 @@ def compare_experiments(
 ) -> dict[str, Any]:
     """Align experiments by test case; the first experiment is the baseline."""
     base = experiments[0]
-    keyed: dict[uuid.UUID, dict[str, ExperimentItem]] = {
-        exp.id: {_item_key(i): i for i in items_by_experiment.get(exp.id, [])}
-        for exp in experiments
-    }
-    order: list[str] = []
-    seen: set[str] = set()
+    keyed = {}
+    duplicates = {}
+    identities = {}
+    coverage = {}
     for exp in experiments:
-        for key in keyed[exp.id]:
-            if key not in seen:
-                seen.add(key)
-                order.append(key)
+        index = {}
+        occurrences = {}
+        repeated = set()
+        for item in items_by_experiment.get(exp.id, []):
+            identity = key = _item_key(item)
+            occurrences[identity] = occurrences.get(identity, 0) + 1
+            if occurrences[identity] > 1:
+                # Keep all occurrences visible, but never score positional matches.
+                repeated.add(identity)
+                key = f"duplicate:{occurrences[identity]}:{identity}"
+            index[key] = item
+            identities[key] = identity
+        keyed[exp.id] = index
+        duplicates[exp.id] = repeated
+        if exp != base:
+            coverage[str(exp.id)] = dict(
+                comparable=0, edited=0, added=0, removed=0, ambiguous=0, scored=0
+            )
 
     rows = []
-    for key in order:
+    comparable = {exp.id: set() for exp in experiments}
+    scored = {exp.id: set() for exp in experiments}
+    for key, identity in identities.items():
+        changes = {}
+        original = keyed[base.id].get(key)
+        for exp in experiments[1:]:
+            candidate = keyed[exp.id].get(key)
+            if original is None and candidate is None:
+                continue
+            if identity in duplicates[base.id] or identity in duplicates[exp.id]:
+                change = "ambiguous"
+            elif candidate is None:
+                change = "removed"
+            elif original is None:
+                change = "added"
+            elif _snapshot(original) != _snapshot(candidate):
+                change = "edited"
+            else:
+                change = "comparable"
+                comparable[exp.id].add(key)
+            changes[str(exp.id)] = change
+            coverage[str(exp.id)][change] += 1
         first = next(keyed[exp.id][key] for exp in experiments if key in keyed[exp.id])
         cells = {}
         for exp in experiments:
@@ -613,6 +685,8 @@ def compare_experiments(
                 continue
             cells[str(exp.id)] = {
                 "item_id": str(item.id),
+                "input": item.input,
+                "expected_output": item.expected_output,
                 "output": item.output,
                 "status": item.status,
                 "error": item.error,
@@ -624,6 +698,7 @@ def compare_experiments(
         rows.append(
             {
                 "key": key,
+                "changes": changes,
                 "input": first.input,
                 "expected_output": first.expected_output,
                 "cells": cells,
@@ -648,9 +723,12 @@ def compare_experiments(
             if exp.id != base.id:
                 diffs = []
                 for key, item in keyed[exp.id].items():
+                    if key not in comparable[exp.id]:
+                        continue
                     ours = _score_value(item, name)
                     theirs = _score_value(keyed[base.id].get(key), name)
                     if ours is not None and theirs is not None:
+                        scored[exp.id].add(key)
                         diffs.append(ours - theirs)
                 ci = _bootstrap_ci(diffs)
                 entry.update(
@@ -664,4 +742,6 @@ def compare_experiments(
                 )
             per_experiment.append(entry)
         scores[name] = per_experiment
-    return {"baseline_id": str(base.id), "scores": scores, "rows": rows}
+    for exp in experiments[1:]:
+        coverage[str(exp.id)]["scored"] = len(scored[exp.id])
+    return {"coverage": coverage, "baseline_id": str(base.id), "scores": scores, "rows": rows}

@@ -180,13 +180,27 @@ def otlp_to_traces_and_spans(payload: dict[str, Any]) -> tuple[list[TraceIn], li
                 if span is None:
                     continue
                 spans.append(span)
-                if has_trace_meta and span.trace_id not in traces_by_id:
+                attrs = span.attributes or {}
+                session = next(
+                    (
+                        value
+                        for source in (attrs, resource_attrs)
+                        for key in ("session.id", "gen_ai.conversation.id")
+                        if isinstance(value := source.get(key), str) and value
+                    ),
+                    None,
+                )
+                if (has_trace_meta or session) and span.trace_id not in traces_by_id:
                     traces_by_id[span.trace_id] = TraceIn(
                         trace_id=span.trace_id,
                         release=str(release_val)[:128] if release_val is not None else None,
                         environment=str(env_val)[:64] if env_val is not None else None,
                         metadata=resource_meta or None,
                     )
+                if session:
+                    trace = traces_by_id[span.trace_id]
+                    if not trace.session_id or not span.parent_span_id:
+                        trace.session_id = session[:255]
     return list(traces_by_id.values()), spans
 
 
@@ -194,6 +208,34 @@ def otlp_to_spans(payload: dict[str, Any]) -> list[SpanIn]:
     """Translate an OTLP ExportTraceServiceRequest (JSON) into native spans."""
     _, spans = otlp_to_traces_and_spans(payload)
     return spans
+
+
+def _messages(raw: Any) -> list[dict]:
+    """Extract text and tool calls. Keep original parts in Attributes."""
+    values = _maybe_json(raw, "application/json")
+    if not isinstance(values, list):
+        return []
+    messages = []
+    for value in values:
+        message = _maybe_json(value, "application/json")
+        if not isinstance(message, dict) or not isinstance(message.get("role"), str):
+            continue
+        parts = message.get("parts")
+        if isinstance(parts, list):
+            parts = [p for p in parts if isinstance(p, dict)]
+            text = [p["content"] for p in parts if isinstance(p.get("content"), str)]
+            calls = [
+                dict(id=p.get("id"), name=p["name"], input=_maybe_json(p.get("arguments"), None))
+                for p in parts
+                if p.get("type") == "tool_call" and isinstance(p.get("name"), str)
+            ]
+            if not text and not calls:
+                continue
+            message = dict(role=message["role"], content="".join(text))
+            if calls:
+                message["tool_calls"] = calls
+        messages.append(message)
+    return messages
 
 
 def _translate_span(raw: dict[str, Any]) -> SpanIn | None:
@@ -206,9 +248,7 @@ def _translate_span(raw: dict[str, Any]) -> SpanIn | None:
     parent_raw = str(raw.get("parentSpanId", "") or "").lower()
     parent: str | None = parent_raw or None
     if parent is not None and not _SPAN_ID_RE.match(parent):
-        logger.warning(
-            "Skipping OTLP span %s with malformed parentSpanId: %s", span_id, parent
-        )
+        logger.warning("Skipping OTLP span %s with malformed parentSpanId: %s", span_id, parent)
         return None
 
     attrs = _attributes(raw.get("attributes"))
@@ -229,9 +269,28 @@ def _translate_span(raw: dict[str, Any]) -> SpanIn | None:
     status = "error" if is_error else ("ok" if ended_at else "running")
 
     input_value = _maybe_json(attrs.pop("input.value", None), attrs.pop("input.mime_type", None))
-    output_value = _maybe_json(
-        attrs.pop("output.value", None), attrs.pop("output.mime_type", None)
-    )
+    output_value = _maybe_json(attrs.pop("output.value", None), attrs.pop("output.mime_type", None))
+
+    if kind in ("LLM", "AGENT"):
+        if input_value is None and (messages := _messages(attrs.get("gen_ai.input.messages"))):
+            input_value = {"messages": messages}
+        if output_value is None and (outputs := _messages(attrs.get("gen_ai.output.messages"))):
+            output_value = outputs[0]
+        if isinstance(output_value, dict) and isinstance(
+            choices := output_value.get("choices"), list
+        ):
+            if (
+                choices
+                and isinstance(choices[0], dict)
+                and isinstance(choices[0].get("message"), dict)
+            ):
+                attrs["output.value"] = output_value
+                output_value = choices[0]["message"]
+    elif kind == "TOOL":
+        if input_value is None:
+            input_value = _maybe_json(attrs.get("gen_ai.tool.call.arguments"), None)
+        if output_value is None:
+            output_value = _maybe_json(attrs.get("gen_ai.tool.call.result"), None)
 
     model = (
         attrs.pop("llm.model_name", None)
@@ -270,7 +329,9 @@ def _translate_span(raw: dict[str, Any]) -> SpanIn | None:
                 stacktrace=event_attrs.get("exception.stacktrace"),
             )
     if is_error and error is None:
-        error = SpanErrorIn(type="Error", message=status_obj.get("message"))
+        error = SpanErrorIn(
+            type=str(attrs.get("error.type") or "Error")[:255], message=status_obj.get("message")
+        )
 
     return SpanIn(
         trace_id=trace_id,

@@ -112,6 +112,10 @@ class ExperimentOut(BaseModel):
     dataset_id: uuid.UUID | None
     target: dict
     evaluator_ids: list
+    evaluator_snapshot: list[dict] | None
+    case_revision: str | None
+    prompt_revision: str | None = None
+    approved_baseline_id: uuid.UUID | None = None
     summary: dict | None
     meta: dict | None = None
     error: str | None
@@ -126,6 +130,8 @@ class ExperimentItemOut(BaseModel):
 
     id: uuid.UUID
     dataset_item_id: uuid.UUID | None
+    case_id: str | None
+    case_metadata: dict | None
     input: Any
     expected_output: Any
     output: Any
@@ -149,7 +155,13 @@ class ExperimentItemList(BaseModel):
 # ------------------------------------------------------------- SDK-facing (/v1)
 
 
+class LocalEvaluatorDefinition(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    config: dict[str, Any] | None = None
+
+
 class SdkExperimentCreate(BaseModel):
+    local_evaluators: list[LocalEvaluatorDefinition] | None = Field(None, max_length=100)
     name: str = Field(min_length=1, max_length=160)
     description: str | None = Field(default=None, max_length=2000)
     dataset: str | None = Field(default=None, max_length=120)
@@ -163,6 +175,8 @@ class SdkItemScore(ScoreBase):
 
 
 class SdkExperimentItem(BaseModel):
+    case_metadata: dict | None = None
+    case_id: str | None = Field(None, min_length=1, max_length=180)
     dataset_item_id: uuid.UUID | None = None
     input: Any = None
     expected_output: Any = None

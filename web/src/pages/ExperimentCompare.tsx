@@ -31,7 +31,7 @@ function Delta({ entry }: { entry: CompareScoreEntry }) {
         {entry.delta.toFixed(3)}
       </span>
       <span className="text-[10.5px] text-ink-muted tabular-nums">
-        {entry.improved}↑ {entry.regressed}↓ {entry.unchanged}=
+        {entry.paired} paired · {entry.improved}↑ {entry.regressed}↓ {entry.unchanged}=
         {entry.ci_low != null && ` · 95% CI ${entry.ci_low} to ${entry.ci_high}`}
         {decisive ? "" : entry.ci_low != null ? " (inconclusive)" : ""}
       </span>
@@ -82,6 +82,13 @@ export function ExperimentComparePage() {
         <span>Compare</span>
       </nav>
 
+      {experiments.slice(1).map((run) => (
+        <p key={run.id} className="mb-3 text-sm text-ink-secondary">
+          {run.name} vs {experiments[0].name} · {Object.entries(comparison.data.coverage[run.id])
+            .map(([label, count]) => `${count} ${label}`).join(" · ")}
+        </p>
+      ))}
+      <p className="mb-2 text-xs text-ink-muted">Means include all scored cases. Changes use only comparable pairs.</p>
       <div className="card mb-5">
         <div className="overflow-x-auto rounded-[12px]">
           <table className="mono w-full min-w-[640px] text-[13px]">
@@ -145,6 +152,7 @@ export function ExperimentComparePage() {
               {rows.map((row) => (
                 <tr key={row.key} className="border-b border-hairline align-top last:border-0">
                   <td className="max-w-[220px] px-5 py-2.5 break-words text-ink-secondary">
+                    {row.key.startsWith("inline:") && <div className="text-ink-muted">{row.key.slice(7)}</div>}
                     {preview(row.input, 100)}
                   </td>
                   <td className="max-w-[180px] px-3 py-2.5 break-words text-ink-muted">
@@ -155,7 +163,7 @@ export function ExperimentComparePage() {
                     if (!cell) {
                       return (
                         <td key={experiment.id} className="px-3 py-2.5 text-ink-muted">
-                          not run
+                          {row.changes[experiment.id] ?? "not run"}
                         </td>
                       );
                     }
@@ -165,6 +173,10 @@ export function ExperimentComparePage() {
                         : cell.output;
                     return (
                       <td key={experiment.id} className="max-w-[260px] px-3 py-2.5 break-words">
+                        <div className="text-xs text-ink-muted">{row.changes[experiment.id]}</div>
+                        {row.changes[experiment.id] === "edited" && (
+                          <div>Input {preview(cell.input, 100)} · Expected {preview(cell.expected_output, 80)}</div>
+                        )}
                         <span className={cell.status === "error" ? "text-critical" : "text-ink-secondary"}>
                           {cell.status === "error" ? (cell.error ?? "error") : preview(output, 110)}
                         </span>

@@ -47,6 +47,14 @@ import type {
   UserAnalyticsList,
 } from "./types";
 
+interface TraceCapture {
+  trace_pk: string;
+  span_pk?: string | null;
+  capture_id: string;
+  input: unknown;
+  expected_output: unknown;
+}
+
 export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -183,7 +191,7 @@ export const api = {
 
   // datasets
   listDatasets: (projectId: string) => request<Dataset[]>(`/api/projects/${projectId}/datasets`),
-  createDataset: (projectId: string, payload: { name: string; description?: string }) =>
+  createDataset: (projectId: string, payload: { name: string; description?: string; capture?: TraceCapture }) =>
     request<Dataset>(`/api/projects/${projectId}/datasets`, {
       method: "POST",
       body: JSON.stringify(payload),
@@ -210,7 +218,7 @@ export const api = {
     }),
   addTracesToDataset: (
     datasetId: string,
-    sources: Array<{ trace_pk: string; span_pk?: string | null }>,
+    sources: TraceCapture[],
   ) =>
     request<DatasetItem[]>(`/api/datasets/${datasetId}/items/from-traces`, {
       method: "POST",
@@ -292,6 +300,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  approveBaseline: (id: string) =>
+    request<Experiment>(`/api/experiments/${id}/baseline`, { method: "PUT" }),
   getExperiment: (experimentId: string) =>
     request<Experiment>(`/api/experiments/${experimentId}`),
   listExperimentItems: (

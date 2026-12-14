@@ -21,7 +21,7 @@ inputs:
     required: false
     default: ""
   baseline:
-    description: Baseline experiment ID to compare against
+    description: Baseline experiment ID or approved for the dataset
     required: false
     default: ""
   min-scores:
@@ -29,7 +29,7 @@ inputs:
     required: false
     default: ""
   fail-on-regression:
-    description: Fail the step if any compared score regresses significantly (95% CI < 0)
+    description: Fail on significant regression or no comparable scored cases
     required: false
     default: "true"
   concurrency:

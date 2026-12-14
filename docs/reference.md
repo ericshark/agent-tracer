@@ -358,6 +358,12 @@ agent-tracer eval \
   --markdown-out eval-report.md
 ```
 
+To use a shared baseline, open a completed dataset run and choose **Approve as baseline**. Use `--baseline approved` in CI. Approval replaces the previous choice for that project and dataset. Deleting the approved run clears the selection. Explicit experiment IDs still work.
+
+Give inline rows stable, unique `case_id` strings (TypeScript `caseId`). Without IDs, the comparison matches unique inputs and marks repeated inputs ambiguous. Edited inputs, expectations or case metadata and added, removed or ambiguous cases contribute to run means only. Coverage counts comparable cases and those sharing a numeric or boolean score. A requested regression gate with no scored pairs reports **inconclusive** and exits `1`. For threshold-only workflows omit the regression flag or set the action input `fail-on-regression` to false.
+
+Run definition shows the case revision, saved server evaluator configurations and Git metadata. Prompt runs hash the system and message templates. Supply `metadata.prompt_revision` to display an external revision. For local evaluators, declare non-secret parameters with `@evaluator("quality", config={"threshold": 0.8})` or TypeScript’s evaluator `config` field. This records parameters for inspection. Keep the function code in version control. Older runs retain their saved examples and show unknown for missing definitions.
+
 Exits `1` when any score drops below `--min-score` or shows a statistically significant regression against `--baseline` (95% bootstrap CI upper bound `< 0`). A reusable composite GitHub Action is included at `.github/actions/eval-gate/action.yml` to write the Markdown table to `$GITHUB_STEP_SUMMARY` and optionally comment on pull requests via `gh`.
 
 ### TypeScript / JavaScript SDK (`@agent-tracer/sdk`)

@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select
 
-from app.core.experiments import JOB_KIND
+from app.core.experiments import JOB_KIND, evaluator_definitions, pin_cases
 from app.core.ingest import ingest_batch
 from app.core.jobs import drain_jobs, enqueue
 from app.core.scores import upsert_score
@@ -409,6 +409,7 @@ async def _seed_evals(db, project: Project) -> int:
                 "messages": [{"role": "user", "content": user_prompt}],
             },
             evaluator_ids=scored_by,
+            evaluator_snapshot=evaluator_definitions(evaluators[:3]),
         )
         db.add(experiment)
         await db.flush()
@@ -417,11 +418,14 @@ async def _seed_evals(db, project: Project) -> int:
                 experiment_id=experiment.id,
                 project_id=project.id,
                 dataset_item_id=case.id,
+                case_id=f"dataset:{case.id}",
+                case_metadata=case.meta,
                 input=case.input,
                 expected_output=case.expected_output,
             )
             for case in cases
         )
+        await pin_cases(db, experiment)
         await enqueue(db, JOB_KIND, {"experiment_id": str(experiment.id)}, project_id=project.id)
     await db.commit()
     await drain_jobs()

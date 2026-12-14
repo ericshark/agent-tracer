@@ -65,7 +65,7 @@ def test_experiment_runs_task_scores_and_uploads():
     calls = []
     tracer = make_tracer(calls)
     cases = [
-        {"input": "a", "expected_output": "A"},
+        {"input": "a", "expected_output": "A", "case_id": "a1", "metadata": {"n": 2}},
         {"input": "b", "expected_output": "nope"},
     ]
     result = tracer.experiment(
@@ -81,9 +81,11 @@ def test_experiment_runs_task_scores_and_uploads():
     assert [i.output for i in result.items] == ["A", "B"] and result.error_count == 0
 
     created = next(body for _, path, body in calls if path == "/v1/experiments")
+    assert [e["name"] for e in created["local_evaluators"]] == ["exact", "length"]
     assert created["evaluators"] == ["judge"] and created["metadata"]["variant"] == "v2"
     uploaded = next(body for _, path, body in calls if path.endswith("/items"))["items"]
     first = uploaded[0]
+    assert first["case_id"] == "a1" and first["case_metadata"] == {"n": 2}
     assert first["trace_id"] and first["latency_ms"] >= 0
     assert {"name": "exact", "value": True} in first["scores"]
     assert {"name": "length", "value": 1, "comment": "characters"} in first["scores"]

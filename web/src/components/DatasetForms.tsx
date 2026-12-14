@@ -117,7 +117,9 @@ export function AddToDatasetModal({
   const [datasetId, setDatasetId] = useState("");
   const [newName, setNewName] = useState("");
   const [input, setInput] = useState(toEditable(defaultInput));
-  const [expected, setExpected] = useState(toEditable(defaultExpected));
+  const [expected, setExpected] = useState("");
+  const [choice, setChoice] = useState("blank");
+  const [captureId] = useState(() => crypto.randomUUID());
   const [savedTo, setSavedTo] = useState<{ id: string; name: string } | null>(null);
 
   // Default to the first dataset once they load; "new" when there are none.
@@ -128,19 +130,19 @@ export function AddToDatasetModal({
 
   const save = useMutation({
     mutationFn: async () => {
-      let target = datasets.data?.find((d) => d.id === datasetId);
+      const capture = {
+        trace_pk: tracePk,
+        span_pk: spanPk ?? null,
+        capture_id: captureId,
+        input: input === toEditable(defaultInput) ? defaultInput : fromEditable(input),
+        expected_output: choice === "accept" ? defaultExpected : choice === "replace" ? fromEditable(expected) : null,
+      };
       if (datasetId === "new") {
-        target = await api.createDataset(projectId, { name: newName.trim() });
+        return api.createDataset(projectId, { name: newName.trim(), capture });
       }
+      const target = datasets.data?.find((d) => d.id === datasetId);
       if (!target) throw new Error("Pick a dataset");
-      // Capture the source link first, then apply any edits made in the form.
-      const [created] = await api.addTracesToDataset(target.id, [
-        { trace_pk: tracePk, span_pk: spanPk ?? null },
-      ]);
-      await api.updateDatasetItem(created.id, {
-        input: fromEditable(input),
-        expected_output: fromEditable(expected),
-      });
+      await api.addTracesToDataset(target.id, [capture]);
       return target;
     },
     onSuccess: (target) => {
@@ -151,7 +153,7 @@ export function AddToDatasetModal({
   });
 
   const ready =
-    input.trim() !== "" && (datasetId === "new" ? newName.trim() !== "" : datasetId !== "");
+    (choice !== "replace" || expected.trim() !== "") && input.trim() !== "" && (datasetId === "new" ? newName.trim() !== "" : datasetId !== "");
 
   return (
     <Modal title="Add to dataset" onClose={onClose} wide>
@@ -181,8 +183,7 @@ export function AddToDatasetModal({
           }}
         >
           <p className="text-xs text-ink-muted">
-            Turn this recorded step into a test case. Edit the expected output to what the
-            agent <em>should</em> have produced, then run experiments against it.
+            Review the input and choose what the agent should have produced.
           </p>
           <div className="flex flex-wrap items-end gap-2">
             <label className="flex flex-col gap-1 text-xs text-ink-muted">
@@ -212,7 +213,16 @@ export function AddToDatasetModal({
             )}
           </div>
           <JsonArea label="Input" value={input} onChange={setInput} rows={7} />
-          <JsonArea label="Expected output" value={expected} onChange={setExpected} rows={6} />
+          <div className="text-xs text-ink-muted">Recorded output</div>
+          <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-words text-xs">{toEditable(defaultExpected) || "No recorded output"}</pre>
+          <label className="text-sm">Expected output
+            <select className="ml-2 rounded-lg bg-surface-2 p-2" value={choice} onChange={event => setChoice(event.target.value)}>
+              <option value="blank">Leave blank</option>
+              <option value="accept" disabled={defaultExpected == null}>Accept recorded output</option>
+              <option value="replace">Replace output</option>
+            </select>
+          </label>
+          {choice === "replace" && <JsonArea label="Replacement" value={expected} onChange={setExpected} rows={4} />}
           <div className="flex items-center gap-2">
             <PrimaryButton type="submit" disabled={!ready || save.isPending}>
               {save.isPending ? "Saving…" : "Add test case"}

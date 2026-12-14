@@ -320,6 +320,10 @@ export interface Experiment {
   dataset_id: string | null;
   target: { type?: string; model?: string; system?: string; messages?: unknown[] };
   evaluator_ids: string[];
+  evaluator_snapshot: Array<{ id: string; name: string; template: string; config: unknown }> | null;
+  prompt_revision: string | null;
+  case_revision: string | null;
+  approved_baseline_id: string | null;
   summary: ExperimentSummary | null;
   meta: Record<string, unknown> | null;
   error: string | null;
@@ -330,6 +334,8 @@ export interface Experiment {
 }
 
 export interface ExperimentItem {
+  case_id: string | null;
+  case_metadata: unknown;
   id: string;
   dataset_item_id: string | null;
   input: unknown;
@@ -366,14 +372,18 @@ export interface CompareScoreEntry {
 export interface ExperimentComparison {
   experiments: Experiment[];
   baseline_id: string;
+  coverage: Record<string, Record<string, number>>;
   scores: Record<string, CompareScoreEntry[]>;
   rows: Array<{
     key: string;
     input: unknown;
     expected_output: unknown;
+    changes: Record<string, string>;
     cells: Record<
       string,
       {
+        input: unknown;
+        expected_output: unknown;
         output: unknown;
         status: string;
         error: string | null;

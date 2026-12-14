@@ -21,9 +21,7 @@ def otlp_payload(trace_id: str, span_id: str) -> dict:
         "resourceSpans": [
             {
                 "resource": {
-                    "attributes": [
-                        {"key": "service.name", "value": {"stringValue": "my-agent"}}
-                    ]
+                    "attributes": [{"key": "service.name", "value": {"stringValue": "my-agent"}}]
                 },
                 "scopeSpans": [
                     {
@@ -124,9 +122,7 @@ async def test_otlp_exception_event_maps_to_error(user_client, project, api_key)
     ]
     await client.post("/v1/traces", json=payload, headers=auth(api_key))
 
-    listed = await client.get(
-        f"/api/projects/{project['id']}/traces?status=error", headers=headers
-    )
+    listed = await client.get(f"/api/projects/{project['id']}/traces?status=error", headers=headers)
     trace = listed.json()["items"][0]
     detail = await client.get(f"/api/traces/{trace['id']}", headers=headers)
     span_out = detail.json()["spans"][0]
@@ -189,12 +185,8 @@ async def test_otlp_protobuf_and_resource_attributes(user_client, project, api_k
             KeyValue(key="gen_ai.request.model", value=AnyValue(string_value="claude-sonnet-5")),
             KeyValue(key="gen_ai.usage.input_tokens", value=AnyValue(int_value=150)),
             KeyValue(key="gen_ai.usage.output_tokens", value=AnyValue(int_value=45)),
-            KeyValue(
-                key="gen_ai.usage.cache_read_input_tokens", value=AnyValue(int_value=500)
-            ),
-            KeyValue(
-                key="gen_ai.usage.cache_creation_input_tokens", value=AnyValue(int_value=100)
-            ),
+            KeyValue(key="gen_ai.usage.cache_read_input_tokens", value=AnyValue(int_value=500)),
+            KeyValue(key="gen_ai.usage.cache_creation_input_tokens", value=AnyValue(int_value=100)),
         ]
     )
 
@@ -367,3 +359,68 @@ async def test_otlp_rejects_corrupt_protobuf(client, api_key):
     assert resp.status_code == 400
     # Ensure OtlpSpan import is exercised for protobuf wire sanity
     assert OtlpSpan is not None
+
+
+async def test_openinference_agent_export(user_client, project, api_key):
+    from pathlib import Path
+
+    client, headers, _ = user_client
+    payload = Path(__file__).with_name("fixtures").joinpath("langchain-openai.pb").read_bytes()
+    response = await client.post(
+        "/v1/traces",
+        content=payload,
+        headers={**auth(api_key), "Content-Type": "application/x-protobuf"},
+    )
+    assert response.status_code == 200
+    trace = (await client.get(f"/api/projects/{project['id']}/traces", headers=headers)).json()[
+        "items"
+    ][0]
+    detail = (await client.get(f"/api/traces/{trace['id']}", headers=headers)).json()
+    assert detail["session_id"] == "demo-session"
+    spans = {s["kind"]: s for s in detail["spans"]}
+    model, tool = spans["LLM"], spans["TOOL"]
+    assert model["parent_span_id"] == tool["parent_span_id"] == spans["AGENT"]["span_id"]
+    assert model["model"] == "gpt-4o-mini"
+    assert model["input"]["messages"][0]["content"] == "Weather in Paris?"
+    assert model["output"]["tool_calls"][0]["function"]["name"] == "weather"
+    assert "llm.tools.0.tool.json_schema" in model["attributes"]
+    assert tool["input"] == "Paris" and "Forecast unavailable" in tool["error_message"]
+
+
+async def test_genai_message_parts(user_client, project, api_key):
+    import json
+
+    client, headers, _ = user_client
+    payload = otlp_payload(uuid.uuid4().hex, "ab" * 8)
+    values = {
+        "gen_ai.operation.name": "chat",
+        "gen_ai.conversation.id": "abc",
+        "gen_ai.input.messages": json.dumps(
+            [dict(role="user", parts=[dict(type="text", content="hi")])]
+        ),
+        "gen_ai.output.messages": json.dumps(
+            [
+                dict(
+                    role="assistant",
+                    parts=[
+                        dict(type="text", content="hello"),
+                        dict(type="tool_call", name="lookup", arguments={"x": 1}),
+                    ],
+                )
+            ]
+        ),
+    }
+    payload["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["attributes"] = [
+        dict(key=k, value=dict(stringValue=v)) for k, v in values.items()
+    ]
+    assert (await client.post("/v1/traces", json=payload, headers=auth(api_key))).status_code == 200
+    trace = (await client.get(f"/api/projects/{project['id']}/traces", headers=headers)).json()[
+        "items"
+    ][0]
+    detail = (await client.get(f"/api/traces/{trace['id']}", headers=headers)).json()
+    assert detail["session_id"] == "abc"
+    span = detail["spans"][0]
+    assert span["input"]["messages"] == [dict(role="user", content="hi")]
+    assert span["output"]["content"] == "hello"
+    assert span["output"]["tool_calls"][0]["input"] == {"x": 1}
+    assert span["attributes"]["gen_ai.output.messages"] == values["gen_ai.output.messages"]

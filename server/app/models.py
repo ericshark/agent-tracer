@@ -89,9 +89,7 @@ class Organization(TimestampedUuidMixin, Base):
 
 class OrganizationMember(TimestampedUuidMixin, Base):
     __tablename__ = "organization_members"
-    __table_args__ = (
-        UniqueConstraint("organization_id", "user_id", name="uq_org_member"),
-    )
+    __table_args__ = (UniqueConstraint("organization_id", "user_id", name="uq_org_member"),)
 
     organization_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
@@ -132,9 +130,7 @@ class AuditLog(TimestampedUuidMixin, Base):
     project_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("projects.id", ondelete="SET NULL"), index=True
     )
-    actor_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("users.id", ondelete="SET NULL")
-    )
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     action: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     resource_type: Mapped[str] = mapped_column(String(64), nullable=False)
     resource_id: Mapped[str | None] = mapped_column(String(64))
@@ -437,9 +433,7 @@ class Score(TimestampedUuidMixin, Base):
     string_value: Mapped[str | None] = mapped_column(String(255))
     comment: Mapped[str | None] = mapped_column(Text)
     source: Mapped[str] = mapped_column(String(16), nullable=False, default="api")
-    author_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("users.id", ondelete="SET NULL")
-    )
+    author_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     meta: Mapped[dict | None] = mapped_column("metadata", JSONVariant)
     # Caller-supplied idempotency key: re-sending updates instead of duplicating.
     external_id: Mapped[str | None] = mapped_column(String(255))
@@ -522,6 +516,18 @@ class Evaluator(TimestampedUuidMixin, Base):
     config: Mapped[dict] = mapped_column(JSONVariant, nullable=False, default=dict)
 
 
+class ExperimentBaseline(Base):
+    """Dataset IDs are globally unique and belong to one project."""
+
+    __tablename__ = "experiment_baselines"
+    dataset_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("datasets.id", ondelete="CASCADE"), primary_key=True
+    )
+    experiment_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("experiments.id", ondelete="CASCADE")
+    )
+
+
 class Experiment(TimestampedUuidMixin, Base):
     """One run of a target (a prompt, a model, or your own code) over a dataset."""
 
@@ -540,6 +546,8 @@ class Experiment(TimestampedUuidMixin, Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
     # {"type": "sdk"} | {"type": "prompt", "model": …, "system": …, "messages": […]}
     target: Mapped[dict] = mapped_column(JSONVariant, nullable=False, default=dict)
+    evaluator_snapshot: Mapped[list | None] = mapped_column(JSONVariant)
+    case_revision: Mapped[str | None] = mapped_column(String(64))
     evaluator_ids: Mapped[list] = mapped_column(JSONVariant, nullable=False, default=list)
     # Aggregates written when the run finishes (see core.experiments.summarize).
     summary: Mapped[dict | None] = mapped_column(JSONVariant)
@@ -566,6 +574,8 @@ class ExperimentItem(TimestampedUuidMixin, Base):
     dataset_item_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("dataset_items.id", ondelete="SET NULL"), index=True
     )
+    case_metadata: Mapped[dict | None] = mapped_column(JSONVariant)
+    case_id: Mapped[str | None] = mapped_column(String(200))
     # Snapshots, so editing the dataset later never rewrites a past result.
     input: Mapped[dict | list | str | None] = mapped_column(JSONVariant)
     expected_output: Mapped[dict | list | str | None] = mapped_column(JSONVariant)
@@ -575,9 +585,7 @@ class ExperimentItem(TimestampedUuidMixin, Base):
     error: Mapped[str | None] = mapped_column(Text)
     # Wire id of the trace the run produced; resolved to trace_pk once ingested.
     trace_id: Mapped[str | None] = mapped_column(String(32))
-    trace_pk: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("traces.id", ondelete="SET NULL")
-    )
+    trace_pk: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("traces.id", ondelete="SET NULL"))
     latency_ms: Mapped[float | None] = mapped_column(Float)
     input_tokens: Mapped[int | None] = mapped_column(BigInteger)
     output_tokens: Mapped[int | None] = mapped_column(BigInteger)

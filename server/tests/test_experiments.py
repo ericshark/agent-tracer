@@ -118,6 +118,19 @@ async def test_prompt_experiment_runs_scores_and_summarises(user_client, project
     experiment = created.json()
     assert experiment["status"] == "pending" and experiment["item_count"] == 2
 
+    assert experiment["case_revision"] and experiment["prompt_revision"]
+    assert len(experiment["evaluator_snapshot"]) == 2
+    baseline_url = f"/api/experiments/{experiment['id']}/baseline"
+    assert (await client.put(baseline_url, headers=headers)).status_code == 409
+    edit = await client.patch(
+        f"/api/evaluators/{budget['id']}",
+        json={"name": "changed", "config": {"max_ms": 1}},
+        headers=headers,
+    )
+    assert edit.status_code == 200
+    assert (
+        await client.delete(f"/api/evaluators/{judge['id']}", headers=headers)
+    ).status_code == 204
     assert await drain_jobs() == 1
     experiment = (await client.get(f"/api/experiments/{experiment['id']}", headers=headers)).json()
     assert experiment["status"] == "completed" and experiment["completed_count"] == 2
@@ -240,6 +253,13 @@ async def test_sdk_experiment_with_trajectory_evaluator(user_client, project, ap
 
     done = await client.post(f"/v1/experiments/{experiment_id}/complete", headers=key_auth(api_key))
     assert done.status_code == 200
+    assert done.json()["case_revision"]
+    late = await client.post(
+        f"/v1/experiments/{experiment_id}/items",
+        json={"items": [{"input": 1}]},
+        headers=key_auth(api_key),
+    )
+    assert late.status_code == 409
     await drain_jobs()
     experiment = (
         await client.get(f"/v1/experiments/{experiment_id}", headers=key_auth(api_key))
@@ -293,6 +313,25 @@ async def test_compare_reports_regressions_against_baseline(user_client, project
     base = await run("base", ["Paris", "Tokyo"])
     worse = await run("candidate", ["Paris", "Osaka"])
 
+    approved = await client.put(f"/api/experiments/{base}/baseline", headers=headers)
+    assert approved.json()["approved_baseline_id"] == base
+    via_name = await client.get(
+        f"/v1/experiments/compare?ids=approved,{worse}", headers=key_auth(api_key)
+    )
+    assert via_name.json()["baseline_id"] == base
+    replaced = await client.put(f"/api/experiments/{worse}/baseline", headers=headers)
+    assert replaced.json()["approved_baseline_id"] == worse
+    other, _ = await _dataset(client, headers, project, CASES, "other")
+    different = await client.post(
+        f"/api/projects/{project['id']}/experiments",
+        headers=headers,
+        json={"name": "other", "dataset_id": other["id"], "target": {"model": "demo"}},
+    )
+    assert different.json()["approved_baseline_id"] is None
+    missing = await client.get(
+        f"/v1/experiments/compare?ids=approved,{different.json()['id']}", headers=key_auth(api_key)
+    )
+    assert missing.status_code == 404
     result = await client.get(f"/api/experiments/compare?ids={base},{worse}", headers=headers)
     assert result.status_code == 200, result.text
     data = result.json()
@@ -404,5 +443,84 @@ async def test_experiments_are_isolated_between_users(user_client, project, api_
     )
     other_headers = session_headers(other)
     experiment_id = opened.json()["id"]
+    assert (
+        await client.put(f"/api/experiments/{experiment_id}/baseline", headers=other_headers)
+    ).status_code == 404
     for path in (f"/api/experiments/{experiment_id}", f"/api/experiments/{experiment_id}/items"):
         assert (await client.get(path, headers=other_headers)).status_code == 404
+
+
+def test_case_coverage_and_legacy_duplicates():
+    from uuid import uuid4
+
+    from app.core.experiments import compare_experiments
+    from app.models import Experiment, ExperimentItem
+
+    a, b = Experiment(id=uuid4()), Experiment(id=uuid4())
+
+    def case(key, expected):
+        return ExperimentItem(
+            id=uuid4(),
+            case_id=key,
+            input="same",
+            expected_output=expected,
+            scores={"exact": {"value": 1}},
+        )
+
+    result = compare_experiments(
+        [a, b],
+        {
+            a.id: [case("a", 1), case("b", 2), case("c", 1), case(None, 1), case(None, 2)],
+            b.id: [case("b", 3), case("a", 1), case("d", 1), case(None, 1)],
+        },
+    )
+    assert len(result["rows"]) == 6
+    assert result["coverage"][str(b.id)] == dict(
+        comparable=1, scored=1, edited=1, added=1, removed=1, ambiguous=2
+    )
+    assert result["scores"]["exact"][1]["paired"] == 1
+    assert result["rows"][1]["cells"][str(b.id)]["expected_output"] == 3
+
+
+async def test_sdk_inline_case_revisions(user_client, api_key):
+    client, headers, _ = user_client
+
+    async def run(items):
+        metadata = {"git_sha": "abc123", "prompt_revision": "v4"}
+        created = (
+            await client.post(
+                "/v1/experiments",
+                headers=key_auth(api_key),
+                json={
+                    "name": "inline",
+                    "metadata": metadata,
+                    "local_evaluators": [{"name": "exact", "config": {"strict": True}}],
+                },
+            )
+        ).json()
+        assert created["prompt_revision"] == "v4" and created["meta"] == metadata
+        assert created["target"]["local_evaluators"][0]["config"] == {"strict": True}
+        path = f"/v1/experiments/{created['id']}"
+        uploaded = await client.post(
+            path + "/items", headers=key_auth(api_key), json={"items": items}
+        )
+        assert uploaded.status_code == 201
+        return (await client.post(path + "/complete", headers=key_auth(api_key))).json()
+
+    first = dict(
+        input="same", case_id="first", expected_output="A", scores=[dict(name="exact", value=True)]
+    )
+    second = dict(first, case_id="second", expected_output="B")
+    base = await run([first, second])
+    reordered = await run([second, first])
+    edited = await run([dict(second, input="edited"), first])
+    assert base["case_revision"] == reordered["case_revision"] != edited["case_revision"]
+    data = (
+        await client.get(
+            f"/api/experiments/compare?ids={base['id']},{reordered['id']},{edited['id']}",
+            headers=headers,
+        )
+    ).json()
+    assert data["coverage"][reordered["id"]]["scored"] == 2
+    assert data["coverage"][edited["id"]]["edited"] == 1
+    assert data["scores"]["exact"][2]["paired"] == 1

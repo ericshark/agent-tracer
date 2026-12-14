@@ -24,6 +24,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+from .api import ApiError
 from .client import AgentTracer
 from .experiments import ExperimentResult
 
@@ -124,29 +125,44 @@ def evaluate_gate(
         "",
     ]
 
+    coverage = (comparison or {}).get("coverage", {}).get(result.id)
+    if coverage:
+        lines.append(
+            "- Cases: " + ", ".join(f"{count} {label}" for label, count in coverage.items())
+        )
+    has_pairs = (
+        coverage["scored"] > 0
+        if coverage
+        else any(
+            entry.get("experiment_id") == result.id
+            and entry.get("paired", int(entry.get("delta") is not None)) > 0
+            for entries in (comparison or {}).get("scores", {}).values()
+            for entry in entries
+        )
+    )
+    inconclusive = fail_on_regression and not has_pairs
+    if inconclusive:
+        reason = (
+            "baseline unavailable"
+            if (comparison or {}).get("missing")
+            else "no comparable scored cases"
+        )
+        failures.append(f"Regression gate inconclusive: {reason}.")
     if comparison is not None:
         baseline_id = comparison.get("baseline_id", "")
         comp_scores = comparison.get("scores") or {}
-        lines.append(f"Compared against baseline `{baseline_id}`:")
+        lines.append(f"Baseline `{baseline_id}`")
         lines.append("")
         lines.append(
-            "| Score | Mean | Baseline | Delta | Improved / Regressed | 95% CI | Status |"
+            "| Score | Mean | Baseline | Delta | Paired | Improved / Regressed | 95% CI | Status |"
         )
-        lines.append("| --- | ---: | ---: | ---: | :---: | :---: | :---: |")
+        lines.append("| --- | ---: | ---: | ---: | ---: | :---: | :---: | :---: |")
 
         for name in score_names:
             entries = comp_scores.get(name) or []
-            base_entry = next(
-                (e for e in entries if e.get("experiment_id") == baseline_id), None
-            )
-            cand_entry = next(
-                (e for e in entries if e.get("experiment_id") == result.id), None
-            )
-            mean = (
-                cand_entry.get("mean")
-                if cand_entry is not None
-                else result.scores.get(name)
-            )
+            base_entry = next((e for e in entries if e.get("experiment_id") == baseline_id), None)
+            cand_entry = next((e for e in entries if e.get("experiment_id") == result.id), None)
+            mean = cand_entry.get("mean") if cand_entry is not None else result.scores.get(name)
             base_mean = base_entry.get("mean") if base_entry is not None else None
             delta = cand_entry.get("delta") if cand_entry is not None else None
             improved = cand_entry.get("improved") if cand_entry is not None else None
@@ -184,9 +200,12 @@ def evaluate_gate(
                 else "—"
             )
             status_cell = "FAIL (" + ", ".join(row_reasons) + ")" if row_reasons else "PASS"
+            if fail_on_regression and delta is None and not row_reasons:
+                status_cell = "INCONCLUSIVE"
             lines.append(
                 f"| `{name}` | {_fmt_num(mean)} | {_fmt_num(base_mean)} "
-                f"| {_fmt_num(delta, signed=True)} | {ir_cell} | {ci_cell} | {status_cell} |"
+                f"| {_fmt_num(delta, signed=True)} | "
+                f"{(cand_entry or {}).get('paired', '—')} | {ir_cell} | {ci_cell} | {status_cell} |"
             )
     else:
         lines.append("| Score | Mean | Min Threshold | Status |")
@@ -197,20 +216,17 @@ def evaluate_gate(
             status_cell = "PASS"
             if threshold is not None and (mean is None or mean < threshold):
                 failures.append(
-                    f"Score '{name}' below minimum threshold "
-                    f"({_fmt_num(mean)} < {threshold:.4f})"
+                    f"Score '{name}' below minimum threshold ({_fmt_num(mean)} < {threshold:.4f})"
                 )
                 status_cell = f"FAIL (< {threshold:.4f})"
-            lines.append(
-                f"| `{name}` | {_fmt_num(mean)} | {_fmt_num(threshold)} | {status_cell} |"
-            )
+            lines.append(f"| `{name}` | {_fmt_num(mean)} | {_fmt_num(threshold)} | {status_cell} |")
 
     if not score_names:
         lines.append("| *(no scores)* | — | — | — |")
 
     lines.append("")
     if failures:
-        lines.append("### Gate Failed")
+        lines.append("### Gate Inconclusive" if inconclusive else "### Gate Failed")
         for f in failures:
             lines.append(f"- {f}")
     else:
@@ -259,7 +275,7 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument(
         "--baseline",
         default=None,
-        help="Baseline experiment ID to compare against via /v1/experiments/compare.",
+        help="Baseline experiment ID or 'approved' for this dataset.",
     )
     ev.add_argument(
         "--min-score",
@@ -318,10 +334,15 @@ def _run_eval(
         )
         comparison: dict[str, Any] | None = None
         if args.baseline:
-            comparison = tracer._api.get(
-                "/v1/experiments/compare",
-                ids=f"{args.baseline},{result.id}",
-            )
+            try:
+                comparison = tracer._api.get(
+                    "/v1/experiments/compare",
+                    ids=f"{args.baseline},{result.id}",
+                )
+            except ApiError as exc:
+                if exc.status_code != 404 or not args.fail_on_regression:
+                    raise
+                comparison = {"baseline_id": args.baseline, "missing": True}
     finally:
         tracer.shutdown()
 
@@ -349,7 +370,7 @@ def main(
     if args.command == "eval":
         try:
             return _run_eval(args, tracer_factory=tracer_factory)
-        except (ValueError, TypeError, ImportError, AttributeError) as exc:
+        except (ApiError, ValueError, TypeError, ImportError, AttributeError) as exc:
             sys.stderr.write(f"agent-tracer eval error: {exc}\n")
             return 2
     parser.error(f"Unknown command: {args.command}")

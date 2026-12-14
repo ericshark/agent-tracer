@@ -1,3 +1,4 @@
+import json
 import re
 import uuid
 
@@ -25,6 +26,7 @@ from app.core.datasets import (
 from app.db import get_db
 from app.models import Dataset, DatasetItem, OrganizationMember, Project, User, utcnow
 from app.schemas.datasets import (
+    DashboardDatasetCreate,
     DatasetCreate,
     DatasetImport,
     DatasetItemList,
@@ -35,6 +37,7 @@ from app.schemas.datasets import (
     DatasetUpdate,
     DatasetWithItems,
     ItemsFromTraces,
+    TraceSource,
 )
 
 router = APIRouter(tags=["datasets"])
@@ -127,13 +130,28 @@ async def list_datasets(
     status_code=status.HTTP_201_CREATED,
 )
 async def create_dataset(
-    payload: DatasetCreate,
+    payload: DashboardDatasetCreate,
+    user: User = Depends(get_current_user),
     project: Project = Depends(require_project_role("member")),
     db: AsyncSession = Depends(get_db),
 ) -> DatasetOut:
-    dataset = await _create(db, project, payload)
+    source = payload.capture
+    if source is None:
+        dataset = await _create(db, project, payload)
+    else:
+        if not source.capture_id:
+            raise HTTPException(422, "A new dataset capture requires a capture ID")
+        await db.scalar(select(Project.id).where(Project.id == project.id).with_for_update())
+        dataset = await db.scalar(
+            select(Dataset).where(Dataset.project_id == project.id, Dataset.name == payload.name)
+        )
+        if dataset is None:
+            dataset = await _create(db, project, payload)
+        elif not await db.get(DatasetItem, uuid.uuid5(dataset.id, str(source.capture_id))):
+            raise HTTPException(409, "Dataset already exists")
+        await _capture(db, user, dataset, [source])
     await db.commit()
-    return DatasetOut.model_validate(dataset)
+    return await _out(db, dataset)
 
 
 @router.get("/api/datasets/{dataset_id}", response_model=DatasetOut)
@@ -185,9 +203,7 @@ async def list_items(
     query = select(DatasetItem).where(DatasetItem.dataset_id == dataset.id)
     if not include_archived:
         query = query.where(DatasetItem.archived_at.is_(None))
-    total = (
-        await db.execute(select(func.count()).select_from(query.subquery()))
-    ).scalar_one()
+    total = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one()
     result = await db.execute(
         query.order_by(DatasetItem.created_at, DatasetItem.id).limit(limit).offset(offset)
     )
@@ -225,13 +241,22 @@ async def create_items_from_traces(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> list[DatasetItemOut]:
+    rows = await _capture(db, user, dataset, payload.sources)
+    await db.commit()
+    return [DatasetItemOut.model_validate(r) for r in rows]
+
+
+async def _capture(
+    db: AsyncSession, user: User, dataset: Dataset, sources: list[TraceSource]
+) -> list[DatasetItem]:
     rows = []
-    for source in payload.sources:
+    # Serialize retries (including concurrent requests) on this dataset only.
+    if any(source.capture_id for source in sources):
+        await db.scalar(select(Dataset.id).where(Dataset.id == dataset.id).with_for_update())
+    for source in sources:
         trace = await load_trace(db, user, source.trace_pk)
         if trace.project_id != dataset.project_id:
-            raise HTTPException(
-                status.HTTP_400_BAD_REQUEST, "Trace belongs to a different project"
-            )
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Trace belongs to a different project")
         if source.span_pk is None:
             span = root_span(trace)
         else:
@@ -239,10 +264,29 @@ async def create_items_from_traces(
         if span is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Span not found")
         row = item_from_span(dataset, trace, span)
+        if "input" in source.model_fields_set:
+            row.input = source.input
+        if "expected_output" in source.model_fields_set:
+            row.expected_output = source.expected_output
+        if source.capture_id:
+            row.id = uuid.uuid5(dataset.id, str(source.capture_id))
+            previous = await db.get(DatasetItem, row.id)
+            if previous:
+                if (
+                    previous.dataset_id != dataset.id
+                    or previous.source_trace_pk != trace.id
+                    or previous.source_span_pk != span.id
+                    or json.dumps([previous.input, previous.expected_output], sort_keys=True)
+                    != json.dumps([row.input, row.expected_output], sort_keys=True)
+                ):
+                    raise HTTPException(409, "Capture already saved with different values")
+                rows.append(previous)
+                continue
         db.add(row)
+        if source.capture_id:
+            await db.flush()
         rows.append(row)
-    await db.commit()
-    return [DatasetItemOut.model_validate(r) for r in rows]
+    return rows
 
 
 @router.post(

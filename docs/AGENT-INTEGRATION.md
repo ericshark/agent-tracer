@@ -1,5 +1,7 @@
 # Agent Tracer Integration Guide (for Coding Agents)
 
+[OpenTelemetry quickstart for LangChain and OpenAI](otlp-quickstart.md)
+
 Use this guide to instrument an AI application so its LLM calls, tool calls, agent steps, token usage, costs, and errors stream to the hosted Agent Tracer deployment.
 
 ## Hosted endpoints
