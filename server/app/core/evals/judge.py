@@ -336,6 +336,8 @@ async def run_unsupported_claims_judge(
     creds: Credentials,
     prices: PriceTable | None = None,
 ) -> EvalResult:
+    if not as_text(ctx.output).strip():
+        return EvalResult(value=None, error="Cannot verify claims: output is empty")
     sources = _extract_sources(ctx)
     if not sources.strip():
         raise EvalConfigError(

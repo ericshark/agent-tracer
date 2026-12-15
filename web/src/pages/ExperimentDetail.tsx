@@ -123,7 +123,8 @@ export function ExperimentDetailPage() {
       <details className="card mb-4 min-w-0 p-3 text-sm">
         <summary className="cursor-pointer break-words">
           Run definition · Cases {data.case_revision?.slice(0, 12) ?? "unknown"}
-          {data.prompt_revision && ` · Prompt ${data.prompt_revision.slice(0, 12)}`}
+          {data.prompt_revision &&
+            ` · Prompt ${typeof data.meta?.prompt_name === "string" && data.meta.prompt_name ? `${data.meta.prompt_name}@` : ""}${data.prompt_revision.slice(0, 12)}`}
           {typeof data.meta?.git_sha === "string" && ` · Git ${data.meta.git_sha}`}
         </summary>
         <pre className="mono mt-3 overflow-auto text-xs">{JSON.stringify({

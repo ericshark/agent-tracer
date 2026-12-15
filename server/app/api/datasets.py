@@ -152,11 +152,12 @@ async def create_dataset_from_template(
         raise HTTPException(
             status.HTTP_404_NOT_FOUND, f"Unknown dataset template {payload.template_key!r}"
         )
+    dataset_name = (payload.name or "").strip() or tpl.name
     dataset = await _create(
         db,
         project,
         DatasetCreate(
-            name=(payload.name or tpl.name).strip(),
+            name=dataset_name,
             description=payload.description if payload.description is not None else tpl.description,
         ),
     )

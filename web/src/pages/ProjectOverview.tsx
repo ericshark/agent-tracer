@@ -163,11 +163,25 @@ export function ProjectOverviewPage() {
     setParams(next, { replace: true });
   };
 
-  // Sync external URL ?q= changes (e.g. from TopBar search) into local input.
+  // Sync external URL ?q=, ?prompt_revision=, ?environment= changes into local filters.
+  const urlPromptRevision = params.get("prompt_revision") ?? "";
+  const urlEnvironment = params.get("environment") ?? "";
   useEffect(() => {
     setSearchInput(urlSearch);
     setDebouncedSearch(urlSearch);
   }, [urlSearch]);
+  useEffect(() => {
+    if (urlPromptRevision) {
+      setPromptRevision(urlPromptRevision);
+      setShowFilters(true);
+    }
+  }, [urlPromptRevision]);
+  useEffect(() => {
+    if (urlEnvironment) {
+      setEnvironment(urlEnvironment);
+      setShowFilters(true);
+    }
+  }, [urlEnvironment]);
 
   // Debounce trace search by 250ms.
   useEffect(() => {

@@ -286,6 +286,15 @@ async def test_dataset_templates_and_cloning(user_client, project):
     )
     assert missing.status_code == 404
 
+    # Whitespace-only custom name falls back to the template's default name.
+    fallback = await client.post(
+        f"/api/projects/{project['id']}/datasets/from-template",
+        headers=headers,
+        json={"template_key": "prompt-injection", "name": "   "},
+    )
+    assert fallback.status_code == 201
+    assert fallback.json()["name"] == "Attack Pack — Prompt Injection"
+
 
 async def test_security_evaluators_canary_and_injection():
     creds: Credentials = {}

@@ -16,12 +16,14 @@ export function SpanInspector({
   span,
   projectId,
   tracePk,
+  traceEnvironment,
   readOnly,
 }: {
   span: Span;
   projectId?: string;
   /** Enables the Scores tab (annotations need an owning trace). */
   tracePk?: string;
+  traceEnvironment?: string | null;
   readOnly?: boolean;
 }) {
   const [tab, setTab] = useState<Tab>("input");
@@ -73,7 +75,7 @@ export function SpanInspector({
               value={
                 projectId && promptInfo.revision ? (
                   <Link
-                    to={`/projects/${projectId}?prompt_revision=${encodeURIComponent(promptInfo.revision)}`}
+                    to={`/projects/${projectId}?prompt_revision=${encodeURIComponent(promptInfo.revision)}${traceEnvironment === "experiment" ? "&environment=experiment" : ""}`}
                     className="text-accent hover:underline"
                     title={`Filter traces using prompt revision ${promptInfo.revision}`}
                   >

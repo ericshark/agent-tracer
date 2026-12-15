@@ -200,7 +200,12 @@ export function TraceDetailPage() {
         </div>
         <div className="min-h-[420px] min-w-0 xl:sticky xl:top-[72px] xl:max-h-[calc(100vh-6rem)]">
           {selectedSpan ? (
-            <SpanInspector span={selectedSpan} projectId={projectId} tracePk={tracePk} />
+            <SpanInspector
+              span={selectedSpan}
+              projectId={projectId}
+              tracePk={tracePk}
+              traceEnvironment={data.environment}
+            />
           ) : (
             <div className="card grid h-full place-items-center text-sm text-ink-muted">
               Select a span to inspect it
