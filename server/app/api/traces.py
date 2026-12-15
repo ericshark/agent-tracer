@@ -92,14 +92,14 @@ async def list_traces(
             span_match = select(Span.trace_pk).where(
                 Span.project_id == project.id,
                 or_(
-                    Span.attributes["prompt.revision"].astext == prompt_revision,
-                    Span.attributes["prompt_revision"].astext == prompt_revision,
+                    Span.attributes.op("->>")("prompt.revision") == prompt_revision,
+                    Span.attributes.op("->>")("prompt_revision") == prompt_revision,
                 ),
             )
             query = query.where(
                 or_(
-                    Trace.meta["prompt_revision"].astext == prompt_revision,
-                    Trace.meta["prompt.revision"].astext == prompt_revision,
+                    Trace.meta.op("->>")("prompt_revision") == prompt_revision,
+                    Trace.meta.op("->>")("prompt.revision") == prompt_revision,
                     Trace.id.in_(span_match),
                 )
             )
