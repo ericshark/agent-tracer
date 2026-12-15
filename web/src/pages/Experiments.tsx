@@ -15,6 +15,8 @@ interface PrefillExperiment {
   model?: string;
   system?: string;
   prompt?: string;
+  promptName?: string;
+  promptRevision?: string;
 }
 
 function NewExperimentModal({
@@ -41,6 +43,8 @@ function NewExperimentModal({
   const [model, setModel] = useState(prefill?.model || "claude-opus-5-5");
   const [system, setSystem] = useState(prefill?.system ?? "");
   const [prompt, setPrompt] = useState(prefill?.prompt ?? "{{input}}");
+  const [promptName, setPromptName] = useState(prefill?.promptName ?? "");
+  const [promptRevision, setPromptRevision] = useState(prefill?.promptRevision ?? "");
   const [picked, setPicked] = useState<string[]>([]);
 
   useEffect(() => {
@@ -48,8 +52,11 @@ function NewExperimentModal({
   }, [datasets.data, datasetId]);
 
   const create = useMutation({
-    mutationFn: () =>
-      api.createExperiment(projectId, {
+    mutationFn: () => {
+      const metadata: Record<string, unknown> = {};
+      if (promptName.trim()) metadata.prompt_name = promptName.trim();
+      if (promptRevision.trim()) metadata.prompt_revision = promptRevision.trim();
+      return api.createExperiment(projectId, {
         name: name.trim(),
         dataset_id: datasetId,
         target: {
@@ -59,7 +66,9 @@ function NewExperimentModal({
           messages: prompt.trim() ? [{ role: "user", content: prompt }] : undefined,
         },
         evaluator_ids: picked,
-      }),
+        metadata: Object.keys(metadata).length > 0 ? metadata : undefined,
+      });
+    },
     onSuccess: (experiment) => {
       void queryClient.invalidateQueries({ queryKey: ["experiments", projectId] });
       navigate(`/projects/${projectId}/experiments/${experiment.id}`);
@@ -110,6 +119,26 @@ function NewExperimentModal({
             Model
             <TextInput value={model} onChange={(e) => setModel(e.target.value)} className="mono" />
           </label>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="flex flex-col gap-1 text-xs text-ink-muted">
+              Prompt name (optional)
+              <TextInput
+                value={promptName}
+                onChange={(e) => setPromptName(e.target.value)}
+                placeholder="e.g. concierge-router"
+                className="mono"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs text-ink-muted">
+              Prompt revision (optional)
+              <TextInput
+                value={promptRevision}
+                onChange={(e) => setPromptRevision(e.target.value)}
+                placeholder="auto-hashed if blank"
+                className="mono"
+              />
+            </label>
+          </div>
           <label className="flex flex-col gap-1 text-xs text-ink-muted">
             System prompt (optional)
             <textarea rows={2} value={system} onChange={(e) => setSystem(e.target.value)} className={area} />

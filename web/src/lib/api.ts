@@ -13,6 +13,7 @@ import type {
   Dataset,
   DatasetItem,
   DatasetItemList,
+  DatasetTemplate,
   EvalResult,
   Evaluator,
   EvaluatorTemplate,
@@ -172,6 +173,7 @@ export const api = {
       session_id?: string;
       user_id?: string;
       environment?: string;
+      prompt_revision?: string;
       score_name?: string;
       score_min?: number;
       score_max?: number;
@@ -192,6 +194,15 @@ export const api = {
     request<ProjectStats>(`/api/projects/${projectId}/stats?hours=${hours}`),
 
   // datasets
+  listDatasetTemplates: () => request<DatasetTemplate[]>("/api/dataset-templates"),
+  createDatasetFromTemplate: (
+    projectId: string,
+    payload: { template_key: string; name?: string; description?: string },
+  ) =>
+    request<Dataset>(`/api/projects/${projectId}/datasets/from-template`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   listDatasets: (projectId: string) => request<Dataset[]>(`/api/projects/${projectId}/datasets`),
   createDataset: (projectId: string, payload: { name: string; description?: string; capture?: TraceCapture }) =>
     request<Dataset>(`/api/projects/${projectId}/datasets`, {
@@ -296,6 +307,7 @@ export const api = {
       dataset_id: string;
       target: { model: string; system?: string; messages?: unknown[] };
       evaluator_ids: string[];
+      metadata?: Record<string, unknown>;
     },
   ) =>
     request<Experiment>(`/api/projects/${projectId}/experiments`, {

@@ -84,6 +84,19 @@ class SpanHandle:
         self.model = model
         return self
 
+    def set_prompt(
+        self,
+        *,
+        name: str | None = None,
+        revision: str | None = None,
+    ) -> SpanHandle:
+        """Link this span to a named prompt and/or immutable prompt revision."""
+        if name:
+            self.attributes["prompt.name"] = str(name)
+        if revision:
+            self.attributes["prompt.revision"] = str(revision)
+        return self
+
     def set_usage(
         self,
         input_tokens: int | None = None,
@@ -222,17 +235,80 @@ class TraceHandle:
         tags: list[str] | None = None,
         environment: str | None = None,
         release: str | None = None,
+        git: dict[str, Any] | None = None,
+        test_results: dict[str, Any] | None = None,
     ) -> None:
         self._tracer = tracer
         self.trace_id = trace_id
         self.name = name
         self.session_id = session_id
-        self.metadata = metadata
+        self.metadata = dict(metadata) if metadata is not None else None
         self.user_id = user_id
         self.tags = list(tags) if tags else None
         self.environment = environment
         self.release = release
+        self.git = dict(git) if git is not None else None
+        self.test_results = dict(test_results) if test_results is not None else None
         self.status: str | None = None
+
+    def set_git_info(
+        self,
+        *,
+        branch: str | None = None,
+        base_branch: str | None = None,
+        commit_sha: str | None = None,
+        diff_url: str | None = None,
+        patch: str | None = None,
+        files_changed: int | None = None,
+        additions: int | None = None,
+        deletions: int | None = None,
+    ) -> TraceHandle:
+        """Attach source branch and final patch details to this trace."""
+        info: dict[str, Any] = dict(self.git or {})
+        for key, value in (
+            ("branch", branch),
+            ("base_branch", base_branch),
+            ("commit_sha", commit_sha),
+            ("diff_url", diff_url),
+            ("patch", patch),
+            ("files_changed", files_changed),
+            ("additions", additions),
+            ("deletions", deletions),
+        ):
+            if value is not None:
+                info[key] = value
+        self.git = info
+        return self
+
+    def set_test_results(
+        self,
+        *,
+        status: str,
+        passed: int = 0,
+        failed: int = 0,
+        skipped: int = 0,
+        duration_ms: float | None = None,
+        coverage_pct: float | None = None,
+        failed_tests: list[str] | None = None,
+        command: str | None = None,
+    ) -> TraceHandle:
+        """Attach test suite results to this trace."""
+        results: dict[str, Any] = {
+            "status": status,
+            "passed": int(passed),
+            "failed": int(failed),
+            "skipped": int(skipped),
+        }
+        if duration_ms is not None:
+            results["duration_ms"] = float(duration_ms)
+        if coverage_pct is not None:
+            results["coverage_pct"] = float(coverage_pct)
+        if failed_tests:
+            results["failed_tests"] = [str(t) for t in failed_tests]
+        if command is not None:
+            results["command"] = command
+        self.test_results = results
+        return self
 
     def score(
         self,
@@ -252,10 +328,18 @@ class TraceHandle:
         payload: dict[str, Any] = {"trace_id": self.trace_id, "name": self.name}
         if self.session_id is not None:
             payload["session_id"] = self.session_id
+        prepare = getattr(self._tracer, "_prepare_value", None)
         if self.metadata is not None:
-            prepare = getattr(self._tracer, "_prepare_value", None)
             payload["metadata"] = (
                 prepare(self.metadata) if prepare is not None else safe_json(self.metadata)
+            )
+        if self.git is not None:
+            payload["git"] = prepare(self.git) if prepare is not None else safe_json(self.git)
+        if self.test_results is not None:
+            payload["test_results"] = (
+                prepare(self.test_results)
+                if prepare is not None
+                else safe_json(self.test_results)
             )
         for key in ("user_id", "tags", "environment", "release"):
             value = getattr(self, key)

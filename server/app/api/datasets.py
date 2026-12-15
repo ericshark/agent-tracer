@@ -14,6 +14,7 @@ from app.api.deps import (
     get_read_project,
     get_write_project,
 )
+from app.core.dataset_templates import DATASET_TEMPLATES
 from app.core.datasets import (
     DatasetError,
     add_items,
@@ -28,12 +29,15 @@ from app.models import Dataset, DatasetItem, OrganizationMember, Project, User, 
 from app.schemas.datasets import (
     DashboardDatasetCreate,
     DatasetCreate,
+    DatasetFromTemplateCreate,
     DatasetImport,
+    DatasetItemIn,
     DatasetItemList,
     DatasetItemOut,
     DatasetItemsCreate,
     DatasetItemUpdate,
     DatasetOut,
+    DatasetTemplateOut,
     DatasetUpdate,
     DatasetWithItems,
     ItemsFromTraces,
@@ -105,6 +109,68 @@ async def _create(db: AsyncSession, project: Project, payload: DatasetCreate) ->
 
 
 # ------------------------------------------------------------------- dashboard
+
+
+@router.get("/api/dataset-templates", response_model=list[DatasetTemplateOut])
+async def list_dataset_templates(_: User = Depends(get_current_user)) -> list[DatasetTemplateOut]:
+    """Built-in starter test suites (e.g., security / attack packs)."""
+    out: list[DatasetTemplateOut] = []
+    for tpl in DATASET_TEMPLATES.values():
+        samples: list[str] = []
+        for entry in tpl.items[:3]:
+            inp = entry.get("input")
+            if isinstance(inp, dict) and isinstance(inp.get("question"), str):
+                samples.append(inp["question"])
+            elif isinstance(inp, str):
+                samples.append(inp)
+        out.append(
+            DatasetTemplateOut(
+                key=tpl.key,
+                name=tpl.name,
+                category=tpl.category,
+                description=tpl.description,
+                item_count=len(tpl.items),
+                recommended_evaluators=list(tpl.recommended_evaluators),
+                sample_questions=samples,
+            )
+        )
+    return out
+
+
+@router.post(
+    "/api/projects/{project_id}/datasets/from-template",
+    response_model=DatasetOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_dataset_from_template(
+    payload: DatasetFromTemplateCreate,
+    project: Project = Depends(require_project_role("member")),
+    db: AsyncSession = Depends(get_db),
+) -> DatasetOut:
+    tpl = DATASET_TEMPLATES.get(payload.template_key)
+    if tpl is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, f"Unknown dataset template {payload.template_key!r}"
+        )
+    dataset = await _create(
+        db,
+        project,
+        DatasetCreate(
+            name=(payload.name or tpl.name).strip(),
+            description=payload.description if payload.description is not None else tpl.description,
+        ),
+    )
+    items_in = [
+        DatasetItemIn(
+            input=entry.get("input"),
+            expected_output=entry.get("expected_output"),
+            metadata=entry.get("metadata"),
+        )
+        for entry in tpl.items
+    ]
+    add_items(db, dataset, items_in)
+    await db.commit()
+    return await _out(db, dataset)
 
 
 @router.get("/api/projects/{project_id}/datasets", response_model=list[DatasetOut])

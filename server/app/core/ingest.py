@@ -172,6 +172,26 @@ async def _ingest_once(
     return touched, touched_spans, accepted_spans, enqueued_evals
 
 
+def _merged_trace_meta(existing: dict | None, meta: TraceIn | None) -> dict | None:
+    if meta is None:
+        return existing
+    if meta.metadata is None and meta.git is None and meta.test_results is None:
+        return existing
+    merged: dict = dict(existing or {})
+    if meta.metadata is not None:
+        merged = dict(meta.metadata)
+        # Preserve already-attached git/test_results if a later update omits them.
+        if existing:
+            for key in ("git", "test_results"):
+                if key not in merged and key in existing:
+                    merged[key] = existing[key]
+    if meta.git is not None:
+        merged["git"] = meta.git.model_dump(mode="json", exclude_none=True)
+    if meta.test_results is not None:
+        merged["test_results"] = meta.test_results.model_dump(mode="json", exclude_none=True)
+    return merged
+
+
 def _trace_insert_values(
     project: Project, trace_id: str, meta: TraceIn | None, batch: list[SpanIn]
 ) -> dict:
@@ -192,7 +212,7 @@ def _trace_insert_values(
         "name": name,
         "status": "running",
         "session_id": meta.session_id if meta else None,
-        "meta": meta.metadata if meta else None,
+        "meta": _merged_trace_meta(None, meta),
         "user_id": meta.user_id if meta else None,
         "tags": meta.tags if meta else None,
         "environment": meta.environment if meta else None,
@@ -225,7 +245,7 @@ def _create_trace(
         trace_id=trace_id,
         name=name,
         session_id=meta.session_id if meta else None,
-        meta=meta.metadata if meta else None,
+        meta=_merged_trace_meta(None, meta),
         user_id=meta.user_id if meta else None,
         tags=meta.tags if meta else None,
         environment=meta.environment if meta else None,
@@ -243,8 +263,8 @@ def _apply_trace_meta(trace: Trace, meta: TraceIn) -> None:
         trace.name = meta.name
     if meta.session_id:
         trace.session_id = meta.session_id
-    if meta.metadata is not None:
-        trace.meta = meta.metadata
+    if meta.metadata is not None or meta.git is not None or meta.test_results is not None:
+        trace.meta = _merged_trace_meta(trace.meta, meta)
     if meta.user_id:
         trace.user_id = meta.user_id
     if meta.tags is not None:

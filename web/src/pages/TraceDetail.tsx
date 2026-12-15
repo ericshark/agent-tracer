@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { ShareIcon } from "../components/icons";
 import { Layout } from "../components/Layout";
+import { RunOutcomeSection } from "../components/RunOutcome";
 import { ScoreChips } from "../components/Scores";
 import { ShareModal } from "../components/ShareModal";
 import { MetricRow } from "../components/StatTile";
@@ -154,6 +155,12 @@ export function TraceDetailPage() {
         <StatusBadge status={data.status} />
         {data.scores && <ScoreChips scores={data.scores} max={6} />}
       </div>
+
+      <RunOutcomeSection
+        traceName={data.name}
+        git={data.git}
+        testResults={data.test_results}
+      />
 
       <div className="mb-5">
         <MetricRow

@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 
 import { formatCost, formatDuration, formatTimeAgo, formatTokens } from "../lib/format";
 import type { TraceStatus, TraceSummary } from "../lib/types";
+import { TestResultsBadge } from "./RunOutcome";
 import { ScoreChips } from "./Scores";
 import { DotMeter, StatusBadge } from "./ui";
 
@@ -74,6 +75,7 @@ export function TraceTable({
                         </Link>
                         <span className="block truncate text-[10.5px] text-ink-muted">
                           {trace.trace_id.slice(0, 8)}
+                          {trace.git?.branch && <> · {trace.git.branch}</>}
                           {trace.session_id && (
                             <>
                               {" · "}
@@ -87,6 +89,11 @@ export function TraceTable({
                             </>
                           )}
                         </span>
+                        {trace.test_results && (
+                          <div className="mt-1">
+                            <TestResultsBadge results={trace.test_results} compact />
+                          </div>
+                        )}
                       </div>
                     </div>
                   </td>

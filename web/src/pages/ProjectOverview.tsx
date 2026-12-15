@@ -83,6 +83,7 @@ export function ProjectOverviewPage() {
   const [statusFilter, setStatusFilter] = useState("");
   const [environment, setEnvironment] = useState(() => params.get("environment") ?? "");
   const [userId, setUserId] = useState(() => params.get("user_id") ?? "");
+  const [promptRevision, setPromptRevision] = useState(() => params.get("prompt_revision") ?? "");
   const [scoreName, setScoreName] = useState(() => params.get("score_name") ?? "");
   const [scoreMin, setScoreMin] = useState(() => params.get("score_min") ?? "");
   const [scoreMax, setScoreMax] = useState(() => params.get("score_max") ?? "");
@@ -91,6 +92,7 @@ export function ProjectOverviewPage() {
       Boolean(
         params.get("environment") ||
           params.get("user_id") ||
+          params.get("prompt_revision") ||
           params.get("score_name") ||
           params.get("score_min") ||
           params.get("score_max"),
@@ -120,6 +122,7 @@ export function ProjectOverviewPage() {
       if (statusFilter) filters.status = statusFilter;
       if (environment.trim()) filters.environment = environment.trim();
       if (userId.trim()) filters.user_id = userId.trim();
+      if (promptRevision.trim()) filters.prompt_revision = promptRevision.trim();
       if (scoreName.trim()) filters.score_name = scoreName.trim();
       if (scoreMin.trim()) filters.score_min = scoreMin.trim();
       if (scoreMax.trim()) filters.score_max = scoreMax.trim();
@@ -146,10 +149,11 @@ export function ProjectOverviewPage() {
     setStatusFilter(f.status ?? "");
     setEnvironment(f.environment ?? "");
     setUserId(f.user_id ?? "");
+    setPromptRevision(f.prompt_revision ?? "");
     setScoreName(f.score_name ?? "");
     setScoreMin(f.score_min ?? "");
     setScoreMax(f.score_max ?? "");
-    if (f.environment || f.user_id || f.score_name || f.score_min || f.score_max) {
+    if (f.environment || f.user_id || f.prompt_revision || f.score_name || f.score_min || f.score_max) {
       setShowFilters(true);
     }
     const next = new URLSearchParams();
@@ -202,6 +206,7 @@ export function ProjectOverviewPage() {
       debouncedSearch,
       environment,
       userId,
+      promptRevision,
       scoreName,
       parsedScoreMin,
       parsedScoreMax,
@@ -213,6 +218,7 @@ export function ProjectOverviewPage() {
         q: debouncedSearch || undefined,
         environment: environment.trim() || undefined,
         user_id: userId.trim() || undefined,
+        prompt_revision: promptRevision.trim() || undefined,
         score_name: scoreName.trim() || undefined,
         score_min: scoreName.trim() ? parsedScoreMin : undefined,
         score_max: scoreName.trim() ? parsedScoreMax : undefined,
@@ -284,6 +290,7 @@ export function ProjectOverviewPage() {
   const activeFilterCount =
     (environment.trim() ? 1 : 0) +
     (userId.trim() ? 1 : 0) +
+    (promptRevision.trim() ? 1 : 0) +
     (scoreName.trim() ? 1 : 0);
 
   const hasFilters =
@@ -300,11 +307,20 @@ export function ProjectOverviewPage() {
     setStatusFilter("");
     setEnvironment("");
     setUserId("");
+    setPromptRevision("");
     setScoreName("");
     setScoreMin("");
     setScoreMax("");
     const next = new URLSearchParams(params);
-    for (const key of ["q", "environment", "user_id", "score_name", "score_min", "score_max"]) {
+    for (const key of [
+      "q",
+      "environment",
+      "user_id",
+      "prompt_revision",
+      "score_name",
+      "score_min",
+      "score_max",
+    ]) {
       next.delete(key);
     }
     setParams(next, { replace: true });
@@ -520,7 +536,7 @@ export function ProjectOverviewPage() {
       )}
 
       {showFilters && (
-        <div className="grid gap-2.5 border-t border-hairline bg-surface-2/30 px-5 py-3 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="grid gap-2.5 border-t border-hairline bg-surface-2/30 px-5 py-3 sm:grid-cols-2 lg:grid-cols-6">
           <label className="flex flex-col gap-1 text-[11px] text-ink-muted">
             Environment
             <select
@@ -543,6 +559,16 @@ export function ProjectOverviewPage() {
               placeholder="e.g. user-42"
               value={userId}
               onChange={(e) => setUserId(e.target.value)}
+              className="mono !py-1.5 !text-xs"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-[11px] text-ink-muted">
+            Prompt revision
+            <TextInput
+              aria-label="Filter by prompt revision"
+              placeholder="e.g. v2 or hash"
+              value={promptRevision}
+              onChange={(e) => setPromptRevision(e.target.value)}
               className="mono !py-1.5 !text-xs"
             />
           </label>

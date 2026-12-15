@@ -265,4 +265,49 @@ describe("Datasets & Experiments", () => {
     expect(uploaded.items[0]?.scores).toEqual([{ name: "exact", value: true }]);
     expect(uploaded.items[1]?.error).toBe("Error: boom");
   });
+
+  it("attaches git info, test results, and span prompt revision metadata", () => {
+    const traces: Record<string, unknown>[] = [];
+    const spans: Record<string, unknown>[] = [];
+    const tracer = new AgentTracer({
+      exporter: {
+        enqueueTrace: (t) => traces.push(t),
+        enqueueSpan: (s) => spans.push(s),
+        enqueueScore: () => {},
+        flush: async () => true,
+        shutdown: async () => {},
+      },
+    });
+
+    tracer.trace("duel-ts", (trace) => {
+      trace
+        .setGitInfo({ branch: "worktree/ts-fix", commitSha: "abcdef1", filesChanged: 2 })
+        .setTestResults({ status: "passed", passed: 5, failed: 0, coveragePct: 88.2 });
+      tracer.llm(
+        "claude-sonnet-5",
+        { messages: [{ role: "user", content: "hi" }], promptName: "agent-prompt", promptRevision: "rev-9" },
+        (span) => {
+          span.setOutput("done");
+        },
+      );
+    });
+
+    const finalTrace = traces[traces.length - 1]!;
+    expect(finalTrace.git).toMatchObject({
+      branch: "worktree/ts-fix",
+      commit_sha: "abcdef1",
+      files_changed: 2,
+    });
+    expect(finalTrace.test_results).toMatchObject({
+      status: "passed",
+      passed: 5,
+      failed: 0,
+      coverage_pct: 88.2,
+    });
+    const completedSpan = spans.find((s) => s.status === "ok")!;
+    expect(completedSpan.attributes).toMatchObject({
+      "prompt.name": "agent-prompt",
+      "prompt.revision": "rev-9",
+    });
+  });
 });

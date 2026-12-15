@@ -25,6 +25,8 @@ class EvalContext:
     latency_ms: float | None = None
     cost_usd: float | None = None
     total_tokens: int | None = None
+    # Case-level metadata (e.g., sources, canaries, forbidden_tools) or trace meta.
+    case_metadata: dict[str, Any] | None = None
 
 
 @dataclass

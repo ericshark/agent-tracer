@@ -1,5 +1,22 @@
 import type { Span } from "./types";
 
+export function extractSpanPrompt(attributes: Record<string, unknown> | null | undefined): {
+  name: string | null;
+  revision: string | null;
+} {
+  if (!attributes) return { name: null, revision: null };
+  const rawName = attributes["prompt.name"] ?? attributes.prompt_name;
+  const rawRev =
+    attributes["prompt.revision"] ??
+    attributes.prompt_revision ??
+    attributes["prompt.version"] ??
+    attributes.prompt_version;
+  return {
+    name: typeof rawName === "string" && rawName.trim() ? rawName.trim() : null,
+    revision: typeof rawRev === "string" && rawRev.trim() ? rawRev.trim() : null,
+  };
+}
+
 export interface SpanNode {
   span: Span;
   children: SpanNode[];

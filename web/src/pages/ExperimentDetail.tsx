@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { ExperimentStatus, ScoreMeter, scoreDisplay } from "../components/ExperimentBits";
 import { Layout } from "../components/Layout";
+import { ClaimBreakdown } from "../components/Scores";
 import { MetricRow } from "../components/StatTile";
 import { EmptyState, GhostButton, Spinner } from "../components/ui";
 import { api } from "../lib/api";
@@ -220,10 +221,12 @@ export function ExperimentDetailPage() {
                       )}
                     </td>
                     {scoreNames.map((name) => {
-                      const shown = scoreDisplay(row.scores?.[name]);
+                      const rawScore = row.scores?.[name];
+                      const shown = scoreDisplay(rawScore);
                       return (
                         <td key={name} className={`px-3 py-2.5 text-right tabular-nums ${shown.tone}`} title={shown.title}>
                           {shown.text}
+                          <ClaimBreakdown meta={rawScore?.metadata} compact />
                         </td>
                       );
                     })}

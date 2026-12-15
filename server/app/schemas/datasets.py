@@ -106,3 +106,19 @@ class DatasetImport(BaseModel):
 
 class DatasetWithItems(DatasetOut):
     items: list[DatasetItemOut] = Field(default_factory=list)
+
+
+class DatasetTemplateOut(BaseModel):
+    key: str
+    name: str
+    category: str
+    description: str
+    item_count: int
+    recommended_evaluators: list[str]
+    sample_questions: list[str]
+
+
+class DatasetFromTemplateCreate(BaseModel):
+    template_key: str = Field(min_length=1, max_length=64)
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=2000)

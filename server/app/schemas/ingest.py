@@ -4,6 +4,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, field_validator
 
 from app.schemas.scores import ScoreIn
+from app.schemas.traces import TraceGitInfo, TraceTestResults
 
 SPAN_KINDS = {"AGENT", "LLM", "TOOL", "CHAIN", "RETRIEVER", "EMBEDDING", "GUARDRAIL", "UNKNOWN"}
 
@@ -82,6 +83,8 @@ class TraceIn(BaseModel):
     status: Literal["running", "ok", "error"] | None = None
     session_id: str | None = Field(default=None, max_length=255)
     metadata: dict[str, Any] | None = None
+    git: TraceGitInfo | None = None
+    test_results: TraceTestResults | None = None
     user_id: str | None = Field(default=None, max_length=255)
     tags: list[Annotated[str, Field(max_length=64)]] | None = Field(default=None, max_length=32)
     environment: str | None = Field(default=None, max_length=64)

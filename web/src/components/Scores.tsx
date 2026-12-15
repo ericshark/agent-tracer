@@ -3,8 +3,68 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "../lib/api";
 import { formatScore, formatTimeAgo } from "../lib/format";
-import type { EvalResult, Score } from "../lib/types";
+import type { ClaimVerdict, EvalResult, Score } from "../lib/types";
 import { GhostButton, Modal, PrimaryButton, Spinner, TextInput } from "./ui";
+
+const CLAIM_TONE: Record<ClaimVerdict["verdict"], string> = {
+  supported: "border-good/40 bg-good/10 text-good",
+  unsupported: "border-warning/45 bg-warning/10 text-warning",
+  contradicted: "border-critical/45 bg-critical/10 text-critical",
+};
+
+export function extractClaims(meta: Record<string, unknown> | null | undefined): ClaimVerdict[] {
+  const raw = meta?.claims;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (item): item is ClaimVerdict =>
+      Boolean(item) &&
+      typeof item === "object" &&
+      typeof (item as ClaimVerdict).claim === "string" &&
+      typeof (item as ClaimVerdict).verdict === "string",
+  );
+}
+
+export function ClaimBreakdown({
+  meta,
+  compact = false,
+}: {
+  meta: Record<string, unknown> | null | undefined;
+  compact?: boolean;
+}) {
+  const claims = extractClaims(meta);
+  if (claims.length === 0) return null;
+  const flagged = claims.filter((c) => c.verdict !== "supported").length;
+  return (
+    <details className="mt-1.5 text-left" open={!compact && flagged > 0 && claims.length <= 6}>
+      <summary className="mono cursor-pointer text-[10.5px] text-ink-muted hover:text-ink-secondary">
+        {claims.length} claim{claims.length === 1 ? "" : "s"}
+        {flagged > 0 ? ` · ${flagged} flagged` : " · all supported"}
+      </summary>
+      <ul className="mt-1.5 flex flex-col gap-1.5">
+        {claims.map((item, idx) => (
+          <li
+            key={idx}
+            className="rounded-md border border-hairline bg-page px-2.5 py-1.5 text-[11px]"
+          >
+            <div className="flex items-start gap-1.5">
+              <span
+                className={`mono shrink-0 rounded border px-1.5 py-[1px] text-[10px] ${
+                  CLAIM_TONE[item.verdict] ?? "border-hairline text-ink-muted"
+                }`}
+              >
+                {item.verdict}
+              </span>
+              <span className="text-ink-secondary">{item.claim}</span>
+            </div>
+            {item.evidence && (
+              <p className="mt-1 text-[10.5px] text-ink-muted">{item.evidence}</p>
+            )}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
 
 /**
  * Tone for a score value. Only 0–1 values get a judgement color; anything else
@@ -245,6 +305,7 @@ export function ScoresPanel({
                   {score.comment}
                 </p>
               )}
+              <ClaimBreakdown meta={score.meta} />
             </li>
           ))}
         </ul>
@@ -538,6 +599,7 @@ function RunEvaluatorsModal({
                       {res.comment && (
                         <p className="mt-0.5 text-[11px] text-ink-muted">{res.comment}</p>
                       )}
+                      <ClaimBreakdown meta={res.metadata} compact />
                     </li>
                   ))}
                 </ul>

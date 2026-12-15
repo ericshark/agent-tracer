@@ -66,6 +66,7 @@ class EvalResultOut(BaseModel):
     data_type: str
     comment: str | None = None
     error: str | None = None
+    metadata: dict[str, Any] | None = None
 
 
 class EvaluateTrace(BaseModel):

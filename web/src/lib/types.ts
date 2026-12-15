@@ -72,6 +72,28 @@ export type SpanKind =
   | "GUARDRAIL"
   | "UNKNOWN";
 
+export interface TraceGitInfo {
+  branch?: string | null;
+  base_branch?: string | null;
+  commit_sha?: string | null;
+  diff_url?: string | null;
+  patch?: string | null;
+  files_changed?: number | null;
+  additions?: number | null;
+  deletions?: number | null;
+}
+
+export interface TraceTestResults {
+  status: "passed" | "failed" | "error";
+  passed: number;
+  failed: number;
+  skipped: number;
+  duration_ms?: number | null;
+  coverage_pct?: number | null;
+  failed_tests?: string[];
+  command?: string | null;
+}
+
 export interface TraceSummary {
   id: string;
   trace_id: string;
@@ -92,6 +114,8 @@ export interface TraceSummary {
   tags?: string[] | null;
   environment?: string | null;
   release?: string | null;
+  git?: TraceGitInfo | null;
+  test_results?: TraceTestResults | null;
   /** score name → mean value, or the latest label for categorical scores */
   scores?: Record<string, number | string> | null;
 }
@@ -242,6 +266,16 @@ export interface Dataset {
   item_count: number;
 }
 
+export interface DatasetTemplate {
+  key: string;
+  name: string;
+  category: string;
+  description: string;
+  item_count: number;
+  recommended_evaluators: string[];
+  sample_questions: string[];
+}
+
 export interface DatasetItem {
   id: string;
   dataset_id: string;
@@ -289,12 +323,19 @@ export interface Evaluator {
   created_at: string;
 }
 
+export interface ClaimVerdict {
+  claim: string;
+  verdict: "supported" | "unsupported" | "contradicted";
+  evidence?: string;
+}
+
 export interface EvalResult {
   name: string | null;
   value: number | boolean | string | null;
   data_type: string;
   comment: string | null;
   error: string | null;
+  metadata?: Record<string, unknown> | null;
 }
 
 export interface ItemScore {
@@ -303,6 +344,7 @@ export interface ItemScore {
   comment: string | null;
   source?: string;
   error?: string;
+  metadata?: Record<string, unknown> | null;
 }
 
 export interface ExperimentSummary {
@@ -414,6 +456,7 @@ export interface Score {
   comment: string | null;
   source: "sdk" | "api" | "human" | "evaluator";
   author_id: string | null;
+  meta?: Record<string, unknown> | null;
   created_at: string;
 }
 

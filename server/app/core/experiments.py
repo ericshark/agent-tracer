@@ -127,6 +127,7 @@ def context_for_trace(trace: Trace, span: Span | None = None, expected: Any = No
             latency_ms=trace.duration_ms,
             cost_usd=trace.cost_usd,
             total_tokens=trace.input_tokens + trace.output_tokens,
+            case_metadata=trace.meta if isinstance(trace.meta, dict) else None,
         )
     tokens = (span.input_tokens or 0) + (span.output_tokens or 0)
     return EvalContext(
@@ -137,6 +138,7 @@ def context_for_trace(trace: Trace, span: Span | None = None, expected: Any = No
         latency_ms=span.duration_ms,
         cost_usd=span.cost_usd,
         total_tokens=tokens or None,
+        case_metadata=trace.meta if isinstance(trace.meta, dict) else None,
     )
 
 
@@ -163,16 +165,20 @@ async def _context_for_item(db: AsyncSession, item: ExperimentItem) -> EvalConte
         else getattr(trace, "duration_ms", None),
         cost_usd=item.cost_usd if item.cost_usd is not None else getattr(trace, "cost_usd", None),
         total_tokens=tokens or None,
+        case_metadata=item.case_metadata if isinstance(item.case_metadata, dict) else None,
     )
 
 
 def score_entry(result: EvalResult, source: str) -> dict[str, Any]:
-    return {
+    entry: dict[str, Any] = {
         "value": result.value,
         "data_type": result.data_type,
         "comment": result.comment,
         "source": source,
     }
+    if result.metadata:
+        entry["metadata"] = result.metadata
+    return entry
 
 
 # ------------------------------------------------------------------- execution
@@ -254,6 +260,29 @@ async def _record_run(
     llm_input: dict[str, Any] = {"messages": run["messages"]}
     if run["system"]:
         llm_input["system"] = run["system"]
+    exp_meta = experiment.meta if isinstance(experiment.meta, dict) else {}
+    raw_prompt_name = exp_meta.get("prompt_name")
+    prompt_name = raw_prompt_name if isinstance(raw_prompt_name, str) else None
+    prompt_rev = (
+        exp_meta.get("prompt_revision")
+        if isinstance(exp_meta.get("prompt_revision"), str) and exp_meta.get("prompt_revision")
+        else (
+            content_revision({k: experiment.target.get(k) for k in ("system", "messages")})
+            if experiment.target.get("type") == "prompt"
+            else None
+        )
+    )
+    trace_metadata: dict[str, Any] = {
+        "experiment_id": str(experiment.id),
+        "dataset_item_id": str(item.dataset_item_id),
+    }
+    span_attributes: dict[str, Any] = {}
+    if prompt_name:
+        trace_metadata["prompt_name"] = prompt_name
+        span_attributes["prompt.name"] = prompt_name
+    if prompt_rev:
+        trace_metadata["prompt_revision"] = prompt_rev
+        span_attributes["prompt.revision"] = prompt_rev
     await ingest_batch(
         db,
         project,
@@ -262,10 +291,7 @@ async def _record_run(
                 trace_id=trace_id,
                 name=experiment.name,
                 environment=EXPERIMENT_ENVIRONMENT,
-                metadata={
-                    "experiment_id": str(experiment.id),
-                    "dataset_item_id": str(item.dataset_item_id),
-                },
+                metadata=trace_metadata,
                 status="error" if failed else "ok",
             )
         ],
@@ -280,6 +306,7 @@ async def _record_run(
                 ended_at=ended,
                 input=llm_input,
                 output=run.get("output"),
+                attributes=span_attributes or None,
                 model=model,
                 input_tokens=run.get("input_tokens"),
                 output_tokens=run.get("output_tokens"),

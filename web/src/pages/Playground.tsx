@@ -63,6 +63,8 @@ export function PlaygroundPage() {
     destination: "Kyoto",
     budget: "mid-range",
   });
+  const [promptName, setPromptName] = useState("");
+  const [promptRevision, setPromptRevision] = useState("");
   const [maxTokens, setMaxTokens] = useState("1024");
   const [targets, setTargets] = useState<TargetSlot[]>([
     { id: "t1", provider: "", model: "claude-sonnet-5", temperature: "" },
@@ -115,6 +117,8 @@ export function PlaygroundPage() {
           model: targets[0]?.model || "claude-sonnet-5",
           system,
           prompt: firstUser,
+          promptName: promptName.trim() || undefined,
+          promptRevision: promptRevision.trim() || undefined,
         },
       },
     });
@@ -175,6 +179,28 @@ export function PlaygroundPage() {
               onChange={(e) => setSystem(e.target.value)}
               className="mono w-full rounded-lg border border-hairline bg-page p-2.5 text-xs text-ink focus:border-accent/60 focus:outline-none"
             />
+            <div className="mt-2.5 grid gap-2 sm:grid-cols-2">
+              <label className="flex flex-col gap-1 text-[11px] text-ink-muted">
+                Prompt name (optional)
+                <TextInput
+                  aria-label="Prompt name"
+                  value={promptName}
+                  onChange={(e) => setPromptName(e.target.value)}
+                  placeholder="e.g. travel-concierge"
+                  className="mono !py-1 !text-xs"
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-[11px] text-ink-muted">
+                Prompt revision (optional)
+                <TextInput
+                  aria-label="Prompt revision"
+                  value={promptRevision}
+                  onChange={(e) => setPromptRevision(e.target.value)}
+                  placeholder="e.g. v2 or git sha"
+                  className="mono !py-1 !text-xs"
+                />
+              </label>
+            </div>
           </section>
 
           <section className="card p-4">

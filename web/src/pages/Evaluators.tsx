@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { PlusIcon } from "../components/icons";
 import { Layout } from "../components/Layout";
-import { scoreTone } from "../components/Scores";
+import { ClaimBreakdown, scoreTone } from "../components/Scores";
 import {
   EmptyState,
   GhostButton,
@@ -372,6 +372,7 @@ function EvaluatorModal({
                     {dryRunResult.comment}
                   </p>
                 )}
+                <ClaimBreakdown meta={dryRunResult.metadata} />
               </div>
             )}
           </div>

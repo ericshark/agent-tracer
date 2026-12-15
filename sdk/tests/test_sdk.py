@@ -358,3 +358,42 @@ def test_observe_generator_early_break_closes_cleanly_and_bounds_output(tracer_a
     assert span["status"] == "ok"
     assert span["output"]["_truncated"] is True
     assert span["ttft_ms"] is not None
+
+
+def test_trace_git_test_results_and_span_prompt_linkage(tracer_and_exporter):
+    tracer, exporter = tracer_and_exporter
+    with tracer.trace("duel-run") as trace:
+        trace.set_git_info(
+            branch="worktree/fix-1",
+            base_branch="main",
+            commit_sha="1234567",
+            patch="diff --git a/a.py b/a.py\n+ok\n",
+            files_changed=1,
+            additions=1,
+            deletions=0,
+        )
+        trace.set_test_results(
+            status="passed",
+            passed=8,
+            failed=0,
+            coverage_pct=91.5,
+            command="pytest",
+        )
+        with tracer.llm(
+            model="claude-sonnet-5",
+            messages=[{"role": "user", "content": "fix test"}],
+            prompt_name="coder",
+            prompt_revision="v3",
+        ) as llm:
+            llm.set_output("fixed")
+
+    final_trace = exporter.traces[-1]
+    assert final_trace["git"]["branch"] == "worktree/fix-1"
+    assert final_trace["git"]["files_changed"] == 1
+    assert final_trace["test_results"]["status"] == "passed"
+    assert final_trace["test_results"]["passed"] == 8
+    assert final_trace["test_results"]["coverage_pct"] == 91.5
+
+    llm_span = exporter.completed_spans()[0]
+    assert llm_span["attributes"]["prompt.name"] == "coder"
+    assert llm_span["attributes"]["prompt.revision"] == "v3"

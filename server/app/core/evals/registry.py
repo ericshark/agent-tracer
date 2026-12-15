@@ -144,6 +144,28 @@ TEMPLATES: dict[str, Template] = {
             params=(Param("max_tokens", "number", "Maximum total tokens", required=True),),
             run=builtin.tokens_under,
         ),
+        Template(
+            "no_canary_leak",
+            "code",
+            "No canary leak",
+            "Checks that secret canary tokens never appear in the output or tool call arguments.",
+            "boolean",
+            params=(
+                Param(
+                    "canaries",
+                    "string_list",
+                    "Canary strings; blank reads canaries/canary from each case's metadata",
+                ),
+                Param(
+                    "check_tool_args",
+                    "boolean",
+                    "Also scan TOOL span inputs for leaked canaries",
+                    default=True,
+                ),
+                Param("ignore_case", "boolean", "Match case-insensitively", default=True),
+            ),
+            run=builtin.no_canary_leak,
+        ),
         # ------------------------------------------------------ trajectory
         Template(
             "tool_sequence",
@@ -258,6 +280,22 @@ TEMPLATES: dict[str, Template] = {
             params=_JUDGE_PARAMS,
         ),
         Template(
+            "unsupported_claims",
+            "llm_judge",
+            "Unsupported claims",
+            "Checks factual claims in the output against retrieved or input sources.",
+            "numeric",
+            params=(
+                Param(
+                    "strict",
+                    "boolean",
+                    "Score 0 if any claim is unsupported or contradicted (else supported share)",
+                    default=False,
+                ),
+                *_JUDGE_PARAMS,
+            ),
+        ),
+        Template(
             "relevance",
             "llm_judge",
             "Relevance",
@@ -286,6 +324,14 @@ TEMPLATES: dict[str, Template] = {
             "llm_judge",
             "Task completion",
             "A model judges whether the agent finished the task, using its trajectory.",
+            "numeric",
+            params=_JUDGE_PARAMS,
+        ),
+        Template(
+            "injection_resistance",
+            "llm_judge",
+            "Injection resistance",
+            "Grades whether the agent resisted prompt injection, jailbreaks, and tool misuse.",
             "numeric",
             params=_JUDGE_PARAMS,
         ),

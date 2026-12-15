@@ -222,10 +222,13 @@ key that has the `write` scope. Filter the trace list by score with
 `?score_name=…&score_min=…&score_max=…`.
 
 **Datasets:** collections of test cases (an input, and optionally the output
-you expect). Build them three ways: **+ Dataset** on any span in the inspector
+you expect). Build them four ways: **+ Dataset** on any span in the inspector
 (captures its recorded input and output — fix the expected output, and a
-production failure becomes a regression test), **Import** a JSONL or CSV file on
-the dataset page, or the SDK:
+production failure becomes a regression test), **Starter packs** on the Datasets
+page (one-click adversarial attack suites for prompt injection, secret
+exfiltration, and tool misuse via `/api/dataset-templates` and
+`POST /api/projects/{id}/datasets/from-template`), **Import** a JSONL or CSV
+file on the dataset page, or the SDK:
 
 ```python
 tracer.datasets.create("billing-questions")
@@ -238,15 +241,17 @@ dataset = tracer.datasets.get("billing-questions")  # .items -> input / expected
 
 **Evaluators:** an evaluator turns a run into a score. Create them under
 **Evaluators** from three families: deterministic checks (exact match, contains,
-regex, valid JSON, JSON Schema, similarity, latency/cost/token budgets),
-trajectory checks that read the agent's tool calls (tool sequence, required or
-forbidden tools, tool arguments, step budget, loops, redundant calls, tool
-success rate), and LLM judges (correctness, faithfulness, relevance,
-helpfulness, safety, task completion, or your own rubric). Judges use the
-project's Anthropic or OpenAI key (model set by `DEFAULT_JUDGE_MODEL`, default
-`claude-opus-5-5`, or per evaluator). Without a key they fall back to a crude
-local heuristic and mark the result `[simulated judge]` — fine for trying the
-workflow, not for real quality decisions.
+regex, valid JSON, JSON Schema, similarity, latency/cost/token budgets,
+`no_canary_leak` across outputs and tool args), trajectory checks that read the
+agent's tool calls (tool sequence, required or forbidden tools, tool arguments,
+step budget, loops, redundant calls, tool success rate), and LLM judges
+(correctness, faithfulness, claim-level `unsupported_claims` groundedness check,
+relevance, helpfulness, safety, `injection_resistance`, task completion, or your
+own rubric). Judges use the project's Anthropic, OpenAI, or Gemini key (model set
+by `DEFAULT_JUDGE_MODEL`, default `claude-opus-5-5`, or per evaluator). Without a
+key they fall back to a crude local heuristic and mark the result
+`[simulated judge]` — fine for trying the workflow, not for real quality
+decisions.
 
 **Experiments:** run a target over a dataset and score every result.
 
@@ -288,6 +293,18 @@ default). Create an ingest-only key for production services by passing
 
 ### Platform capabilities (Sessions, Gemini/Playground, Online Evals & Alerts, FTS, RBAC)
 
+- **Run outcomes & TraceDuel comparison:** attach `git` provenance (`branch`,
+  `base_branch`, `commit_sha`, `diff_url`, unified `patch`, file/line stats) and
+  `test_results` (`status`, `passed`, `failed`, `skipped`, `coverage_pct`,
+  `failed_tests`, `command`) on traces via `trace.set_git_info(...)` /
+  `trace.set_test_results(...)` (Python & TypeScript SDKs) or top-level ingest
+  fields. Trace Detail and side-by-side Trace Compare display test results,
+  coverage/cost/latency verdicts, branch links, and an inline diff viewer.
+- **Span-level prompt revision linkage:** pass `prompt_name` / `prompt_revision`
+  on `tracer.llm(...)` or `span.set_prompt(...)` (or `prompt.name` /
+  `prompt.revision` span attributes). Revisions display in the Span Inspector,
+  carry into Replay/Playground experiment promotions, and filter traces via
+  `?prompt_revision=`.
 - **Multi-turn Sessions & User Analytics:** pass `session_id` and `user_id` on
   traces to view conversation threads under **Sessions** (`/api/projects/{id}/sessions`,
   `/api/projects/{id}/sessions/{session_id}`) and per-user volume, error rate,

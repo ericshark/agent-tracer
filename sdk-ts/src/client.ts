@@ -153,6 +153,35 @@ export interface ScoreOptions {
   externalId?: string;
 }
 
+export interface TraceGitInfo {
+  branch?: string;
+  baseBranch?: string;
+  base_branch?: string;
+  commitSha?: string;
+  commit_sha?: string;
+  diffUrl?: string;
+  diff_url?: string;
+  patch?: string;
+  filesChanged?: number;
+  files_changed?: number;
+  additions?: number;
+  deletions?: number;
+}
+
+export interface TraceTestResults {
+  status: "passed" | "failed" | "error";
+  passed?: number;
+  failed?: number;
+  skipped?: number;
+  durationMs?: number;
+  duration_ms?: number;
+  coveragePct?: number;
+  coverage_pct?: number;
+  failedTests?: string[];
+  failed_tests?: string[];
+  command?: string;
+}
+
 export interface TraceOptions {
   sessionId?: string;
   metadata?: Record<string, unknown>;
@@ -161,6 +190,8 @@ export interface TraceOptions {
   tags?: string[];
   environment?: string;
   release?: string;
+  git?: TraceGitInfo;
+  testResults?: TraceTestResults;
 }
 
 export interface SpanOptions {
@@ -174,6 +205,8 @@ export interface LlmSpanOptions extends Omit<SpanOptions, "kind" | "model"> {
   name?: string;
   messages?: unknown[];
   system?: string;
+  promptName?: string;
+  promptRevision?: string;
 }
 
 export interface ObserveOptions {
@@ -271,6 +304,12 @@ export class SpanHandle {
 
   setModel(model: string): this {
     this.model = model;
+    return this;
+  }
+
+  setPrompt(prompt: { name?: string; revision?: string }): this {
+    if (prompt.name) this.attributes["prompt.name"] = prompt.name;
+    if (prompt.revision) this.attributes["prompt.revision"] = prompt.revision;
     return this;
   }
 
@@ -385,6 +424,40 @@ export class SpanHandle {
   }
 }
 
+function normalizeGitInfo(git: TraceGitInfo): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (git.branch !== undefined) out.branch = git.branch;
+  const baseBranch = git.baseBranch ?? git.base_branch;
+  if (baseBranch !== undefined) out.base_branch = baseBranch;
+  const commitSha = git.commitSha ?? git.commit_sha;
+  if (commitSha !== undefined) out.commit_sha = commitSha;
+  const diffUrl = git.diffUrl ?? git.diff_url;
+  if (diffUrl !== undefined) out.diff_url = diffUrl;
+  if (git.patch !== undefined) out.patch = git.patch;
+  const filesChanged = git.filesChanged ?? git.files_changed;
+  if (filesChanged !== undefined) out.files_changed = filesChanged;
+  if (git.additions !== undefined) out.additions = git.additions;
+  if (git.deletions !== undefined) out.deletions = git.deletions;
+  return out;
+}
+
+function normalizeTestResults(results: TraceTestResults): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    status: results.status,
+    passed: results.passed ?? 0,
+    failed: results.failed ?? 0,
+    skipped: results.skipped ?? 0,
+  };
+  const durationMs = results.durationMs ?? results.duration_ms;
+  if (durationMs !== undefined) out.duration_ms = durationMs;
+  const coveragePct = results.coveragePct ?? results.coverage_pct;
+  if (coveragePct !== undefined) out.coverage_pct = coveragePct;
+  const failedTests = results.failedTests ?? results.failed_tests;
+  if (failedTests !== undefined) out.failed_tests = failedTests;
+  if (results.command !== undefined) out.command = results.command;
+  return out;
+}
+
 export class TraceHandle {
   private readonly tracer: AgentTracer;
   readonly traceId: string;
@@ -395,6 +468,8 @@ export class TraceHandle {
   readonly tags?: string[];
   readonly environment?: string;
   readonly release?: string;
+  git?: Record<string, unknown>;
+  testResults?: Record<string, unknown>;
   status: "running" | "ok" | "error" | null = null;
 
   constructor(tracer: AgentTracer, traceId: string, name: string, options?: TraceOptions) {
@@ -407,6 +482,18 @@ export class TraceHandle {
     this.tags = options?.tags ? [...options.tags] : undefined;
     this.environment = options?.environment;
     this.release = options?.release;
+    this.git = options?.git ? normalizeGitInfo(options.git) : undefined;
+    this.testResults = options?.testResults ? normalizeTestResults(options.testResults) : undefined;
+  }
+
+  setGitInfo(git: TraceGitInfo): this {
+    this.git = { ...(this.git ?? {}), ...normalizeGitInfo(git) };
+    return this;
+  }
+
+  setTestResults(results: TraceTestResults): this {
+    this.testResults = normalizeTestResults(results);
+    return this;
   }
 
   score(
@@ -426,6 +513,12 @@ export class TraceHandle {
     if (this.sessionId !== undefined) payload.session_id = this.sessionId;
     if (this.metadata !== undefined) {
       payload.metadata = this.tracer._prepareValue(this.metadata);
+    }
+    if (this.git !== undefined) {
+      payload.git = this.tracer._prepareValue(this.git);
+    }
+    if (this.testResults !== undefined) {
+      payload.test_results = this.tracer._prepareValue(this.testResults);
     }
     if (this.userId !== undefined) payload.user_id = this.userId;
     if (this.tags !== undefined) payload.tags = this.tags;
@@ -913,13 +1006,16 @@ export class AgentTracer {
       if (options.system !== undefined) chatInput.system = options.system;
       input = chatInput;
     }
+    const attrs: Record<string, unknown> = { ...(options.attributes ?? {}) };
+    if (options.promptName) attrs["prompt.name"] = options.promptName;
+    if (options.promptRevision) attrs["prompt.revision"] = options.promptRevision;
     return this.span(
       options.name ?? model,
       {
         kind: "LLM",
         model,
         input,
-        attributes: options.attributes,
+        attributes: Object.keys(attrs).length > 0 ? attrs : undefined,
       },
       fn,
     );

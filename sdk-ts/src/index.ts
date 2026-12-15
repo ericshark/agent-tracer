@@ -26,7 +26,9 @@ export {
   type SpanEvent,
   type SpanKind,
   type SpanOptions,
+  type TraceGitInfo,
   type TraceOptions,
+  type TraceTestResults,
   type UsageOptions,
 } from "./client.js";
 export {

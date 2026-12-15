@@ -13,7 +13,7 @@ from app.api.deps import get_owned_project
 from app.core.scores import NOT_EXPERIMENT, trace_score_briefs
 from app.core.timeutil import as_utc
 from app.db import get_db
-from app.models import Project, Score, Trace, utcnow
+from app.models import Project, Score, Span, Trace, utcnow
 from app.schemas.traces import (
     ProjectStats,
     SpanOut,
@@ -66,6 +66,7 @@ async def list_traces(
     session_id: str | None = Query(default=None, max_length=255),
     user_id: str | None = Query(default=None, max_length=255),
     environment: str | None = Query(default=None, max_length=64),
+    prompt_revision: str | None = Query(default=None, max_length=128),
     before: str | None = Query(default=None, max_length=255),
     score_name: str | None = Query(default=None, max_length=120),
     score_min: float | None = Query(default=None),
@@ -84,6 +85,39 @@ async def list_traces(
         query = query.where(Trace.environment == environment)
     else:
         query = query.where(NOT_EXPERIMENT)
+    if prompt_revision:
+        bind = db.get_bind()
+        is_pg = bind is not None and bind.dialect.name == "postgresql"
+        if is_pg:
+            span_match = select(Span.trace_pk).where(
+                Span.project_id == project.id,
+                or_(
+                    Span.attributes["prompt.revision"].astext == prompt_revision,
+                    Span.attributes["prompt_revision"].astext == prompt_revision,
+                ),
+            )
+            query = query.where(
+                or_(
+                    Trace.meta["prompt_revision"].astext == prompt_revision,
+                    Trace.meta["prompt.revision"].astext == prompt_revision,
+                    Trace.id.in_(span_match),
+                )
+            )
+        else:
+            span_match = select(Span.trace_pk).where(
+                Span.project_id == project.id,
+                or_(
+                    func.json_extract(Span.attributes, '$."prompt.revision"') == prompt_revision,
+                    func.json_extract(Span.attributes, "$.prompt_revision") == prompt_revision,
+                ),
+            )
+            query = query.where(
+                or_(
+                    func.json_extract(Trace.meta, "$.prompt_revision") == prompt_revision,
+                    func.json_extract(Trace.meta, '$."prompt.revision"') == prompt_revision,
+                    Trace.id.in_(span_match),
+                )
+            )
     if score_name:
         # Traces with at least one matching score in the requested range.
         scored = select(Score.trace_pk).where(

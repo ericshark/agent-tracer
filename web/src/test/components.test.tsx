@@ -4,11 +4,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { asChatInput, asChatOutput, MessageBubble, MessageList } from "../components/JsonView";
+import { DuelSummaryBar, RunOutcomeSection } from "../components/RunOutcome";
+import { ClaimBreakdown } from "../components/Scores";
 import { niceMax, TracesChart } from "../components/TracesChart";
 import { CopyButton, Menu, MenuItem, Modal, StatusBadge } from "../components/ui";
 import { Waterfall } from "../components/Waterfall";
+import { extractSpanPrompt } from "../lib/spanTree";
 import { parseSseBlock, subscribeLive } from "../lib/sse";
-import type { Span, StatsBucket } from "../lib/types";
+import type { Span, StatsBucket, TraceSummary } from "../lib/types";
 
 describe("chat payload heuristics", () => {
   it("detects the native SDK llm input shape", () => {
@@ -387,5 +390,78 @@ describe("SSE client hardening", () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(onStatus).toHaveBeenCalledWith(false);
     unsubscribe();
+  });
+});
+
+describe("RunOutcome, ClaimBreakdown, and extractSpanPrompt", () => {
+  it("renders test results, branch badge, and opens inline patch modal", () => {
+    render(
+      <RunOutcomeSection
+        traceName="coder-run"
+        git={{
+          branch: "worktree/agent-1",
+          commit_sha: "abc1234567",
+          patch: "diff --git a/app.py b/app.py\n-old\n+new\n",
+          files_changed: 1,
+          additions: 1,
+          deletions: 1,
+        }}
+        testResults={{
+          status: "failed",
+          passed: 4,
+          failed: 1,
+          skipped: 0,
+          coverage_pct: 82.4,
+          failed_tests: ["tests/test_app.py::test_edge"],
+        }}
+      />,
+    );
+    expect(screen.getByText(/Tests: 1 failed/)).toBeInTheDocument();
+    expect(screen.getByText("worktree/agent-1")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "View patch" }));
+    expect(screen.getByRole("dialog", { name: "Patch — coder-run" })).toBeInTheDocument();
+    expect(screen.getByText("+new")).toBeInTheDocument();
+  });
+
+  it("renders DuelSummaryBar verdict when comparing test results", () => {
+    const mk = (name: string, status: "passed" | "failed"): TraceSummary => ({
+      id: name,
+      trace_id: "a".repeat(32),
+      name,
+      status: "ok",
+      session_id: null,
+      started_at: new Date().toISOString(),
+      ended_at: new Date().toISOString(),
+      duration_ms: 1000,
+      span_count: 2,
+      error_count: 0,
+      llm_call_count: 1,
+      input_tokens: 100,
+      output_tokens: 50,
+      cost_usd: 0.01,
+      meta: null,
+      test_results: { status, passed: status === "passed" ? 5 : 4, failed: status === "passed" ? 0 : 1, skipped: 0 },
+    });
+    render(<DuelSummaryBar base={mk("agent-a", "failed")} other={mk("agent-b", "passed")} />);
+    expect(screen.getByText("agent-b fixed failing tests")).toBeInTheDocument();
+  });
+
+  it("renders ClaimBreakdown verdicts and extracts span prompt metadata", () => {
+    render(
+      <ClaimBreakdown
+        meta={{
+          claims: [
+            { claim: "Returns allowed in 30 days.", verdict: "supported", evidence: "Policy p.1" },
+            { claim: "Free lifetime warranty.", verdict: "unsupported", evidence: "Not in source" },
+          ],
+        }}
+      />,
+    );
+    expect(screen.getByText("2 claims · 1 flagged")).toBeInTheDocument();
+    expect(screen.getByText("Free lifetime warranty.")).toBeInTheDocument();
+    expect(extractSpanPrompt({ "prompt.name": "router", "prompt.revision": "v4" })).toEqual({
+      name: "router",
+      revision: "v4",
+    });
   });
 });

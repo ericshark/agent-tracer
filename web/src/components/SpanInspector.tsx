@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 
 import { formatCost, formatDateTime, formatDuration, formatTokens } from "../lib/format";
+import { extractSpanPrompt } from "../lib/spanTree";
 import type { Span } from "../lib/types";
 import { AddToDatasetModal } from "./DatasetForms";
 import { asChatInput, asChatOutput, JsonView, MessageBubble, MessageList } from "./JsonView";
@@ -41,6 +43,8 @@ export function SpanInspector({
 
   const chatInput = asChatInput(span.input);
   const chatOutput = asChatOutput(span.output);
+  const promptInfo = extractSpanPrompt(span.attributes);
+  const promptLabel = [promptInfo.name, promptInfo.revision].filter(Boolean).join("@");
 
   return (
     <div className="card flex h-full flex-col overflow-hidden">
@@ -63,6 +67,26 @@ export function SpanInspector({
           <MetaItem label="Duration" value={formatDuration(span.duration_ms)} />
           <MetaItem label="Started" value={formatDateTime(span.started_at)} />
           {span.model && <MetaItem label="Model" value={span.model} mono />}
+          {promptLabel && (
+            <MetaItem
+              label="Prompt"
+              value={
+                projectId && promptInfo.revision ? (
+                  <Link
+                    to={`/projects/${projectId}?prompt_revision=${encodeURIComponent(promptInfo.revision)}`}
+                    className="text-accent hover:underline"
+                    title={`Filter traces using prompt revision ${promptInfo.revision}`}
+                  >
+                    {promptLabel}
+                  </Link>
+                ) : (
+                  promptLabel
+                )
+              }
+              title={promptLabel}
+              mono
+            />
+          )}
           {span.input_tokens !== null && (
             <MetaItem
               label="Tokens"
@@ -208,11 +232,24 @@ export function SpanInspector({
   );
 }
 
-function MetaItem({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+function MetaItem({
+  label,
+  value,
+  title,
+  mono,
+}: {
+  label: string;
+  value: ReactNode;
+  title?: string;
+  mono?: boolean;
+}) {
   return (
     <div className="min-w-0">
       <dt className="mono text-[10.5px] text-ink-muted">{label}</dt>
-      <dd className={`mono truncate text-ink-secondary ${mono ? "text-[11px]" : ""}`} title={value}>
+      <dd
+        className={`mono truncate text-ink-secondary ${mono ? "text-[11px]" : ""}`}
+        title={title ?? (typeof value === "string" ? value : undefined)}
+      >
         {value}
       </dd>
     </div>

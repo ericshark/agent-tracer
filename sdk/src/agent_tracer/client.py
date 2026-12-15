@@ -111,11 +111,14 @@ class AgentTracer:
         tags: list[str] | None = None,
         environment: str | None = None,
         release: str | None = None,
+        git: dict[str, Any] | None = None,
+        test_results: dict[str, Any] | None = None,
     ) -> Iterator[TraceHandle]:
         """Open a trace: one end-to-end execution of your agent.
 
         `user_id`, `tags`, `environment` and `release` are dimensions you can
-        filter and group by in the dashboard.
+        filter and group by in the dashboard. `git` and `test_results` attach
+        branch/patch and test-suite outcomes for coding-agent comparison.
         """
         handle = TraceHandle(
             self,
@@ -127,6 +130,8 @@ class AgentTracer:
             tags=tags,
             environment=environment or self.environment,
             release=release or self.release,
+            git=git,
+            test_results=test_results,
         )
         self._exporter.enqueue_trace(handle.to_payload())
         token = _current_trace.set(handle)
@@ -223,6 +228,9 @@ class AgentTracer:
         messages: list | None = None,
         system: str | None = None,
         input: Any = None,
+        prompt_name: str | None = None,
+        prompt_revision: str | None = None,
+        attributes: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> Any:
         """Span for a model call. Pass the request `messages` (and optional
@@ -231,7 +239,19 @@ class AgentTracer:
             input = {"messages": messages or []}
             if system is not None:
                 input["system"] = system
-        return self.span(name or model, kind="LLM", input=input, model=model, **kwargs)
+        merged_attrs = dict(attributes or {})
+        if prompt_name:
+            merged_attrs["prompt.name"] = prompt_name
+        if prompt_revision:
+            merged_attrs["prompt.revision"] = prompt_revision
+        return self.span(
+            name or model,
+            kind="LLM",
+            input=input,
+            model=model,
+            attributes=merged_attrs or None,
+            **kwargs,
+        )
 
     # ------------------------------------------------------------- decorator
 

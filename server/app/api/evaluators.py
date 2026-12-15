@@ -179,7 +179,11 @@ async def dry_run(
             value=None, data_type="numeric", error=f"{type(exc).__name__}: {exc}"[:1000]
         )
     return EvalResultOut(
-        value=result.value, data_type=result.data_type, comment=result.comment, error=result.error
+        value=result.value,
+        data_type=result.data_type,
+        comment=result.comment,
+        error=result.error,
+        metadata=result.metadata,
     )
 
 
@@ -241,6 +245,7 @@ async def evaluate_trace(
                 data_type=res.data_type,
                 comment=res.comment,
                 error=res.error,
+                metadata=res.metadata,
             )
         )
         if res.error is None and res.value is not None:

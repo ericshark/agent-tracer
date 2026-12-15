@@ -4,6 +4,7 @@ import { Link, useNavigate } from "react-router-dom";
 
 import { api, ApiError } from "../lib/api";
 import { formatCost, formatDuration, formatTimeAgo, formatTokens } from "../lib/format";
+import { extractSpanPrompt } from "../lib/spanTree";
 import {
   canEditRole,
   type PlaygroundModelResult,
@@ -120,12 +121,15 @@ export function ReplayPanel({ span, projectId }: { span: Span; projectId: string
     } catch {
       /* fallback */
     }
+    const promptInfo = extractSpanPrompt(span.attributes);
     navigate(`/projects/${projectId}/experiments`, {
       state: {
         prefillExperiment: {
           model: model || span.model || "claude-sonnet-5",
           system: editing ? system : (chat?.system ?? ""),
           prompt: promptText,
+          promptName: promptInfo.name ?? undefined,
+          promptRevision: promptInfo.revision ?? undefined,
         },
       },
     });

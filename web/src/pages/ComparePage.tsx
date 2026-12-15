@@ -2,6 +2,7 @@ import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 
 import { Layout } from "../components/Layout";
+import { DuelSummaryBar, RunOutcomeSection } from "../components/RunOutcome";
 import { EmptyState, KindBadge, Spinner, StatusBadge } from "../components/ui";
 import { api } from "../lib/api";
 import { formatCost, formatDuration, formatTokens } from "../lib/format";
@@ -45,10 +46,12 @@ export function ComparePage() {
         <EmptyState title="Could not load the comparison" />
       ) : diff.data ? (
         <>
-          <div className="mb-4 grid gap-4 md:grid-cols-2">
+          <div className="mb-4 grid grid-cols-[minmax(0,1fr)] gap-4 md:grid-cols-2">
             <TraceCard title="Base" trace={diff.data.base} projectId={projectId!} />
             <TraceCard title="Compared to" trace={diff.data.other} projectId={projectId!} />
           </div>
+
+          <DuelSummaryBar base={diff.data.base} other={diff.data.other} />
 
           <div className="mono mb-4 flex flex-wrap gap-2 text-[11px]">
             <span className="rounded-full border border-hairline px-2.5 py-[3px] text-ink-secondary">
@@ -94,7 +97,7 @@ function TraceCard({
   projectId: string;
 }) {
   return (
-    <div className="card p-5">
+    <div className="card min-w-0 p-5">
       <p className="mono text-[11px] tracking-wide text-ink-muted uppercase">{title}</p>
       <div className="mt-2 flex flex-wrap items-center gap-2.5">
         <Link
@@ -110,6 +113,12 @@ function TraceCard({
         {formatTokens(trace.input_tokens + trace.output_tokens)} tokens ·{" "}
         {formatCost(trace.cost_usd)} · {new Date(trace.started_at).toLocaleString()}
       </p>
+      <RunOutcomeSection
+        traceName={trace.name}
+        git={trace.git}
+        testResults={trace.test_results}
+        compact
+      />
     </div>
   );
 }
